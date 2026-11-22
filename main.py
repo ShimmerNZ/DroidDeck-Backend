@@ -58,12 +58,14 @@ from modules.hardware_service import create_hardware_service
 from modules.config_manager import ConfigurationManager
 from modules.bluetooth_controller import BluetoothController
 from modules.controller_input_handler import ControllerInputProcessor
+from modules.lidar_receiver import LidarReceiver
 from modules.motion_system import MotionMixer, BlendMode
 from modules.gpio_compat import setup_output_pin, set_output, is_gpio_available
 from modules.sd_watchdog import SystemdWatchdog
 from modules.health_supervisor import HealthSupervisor
 from modules.loop_monitor import LoopStallMonitor
 from modules.file_utils import save_json_atomic, load_json_safe
+from modules.log_levels import apply_log_levels, saved_log_levels
 from web.webapp import DroidDeckWebServer
 from modules.task_utils import spawn
 
@@ -98,6 +100,7 @@ class WALLEBackend:
 
     def __init__(self, config_dict: Dict[str, Any]):
         self.config = config_dict
+        self.lidar = LidarReceiver(config_dict)
         self.state = SystemState.FAILSAFE
         self.failsafe_active = True
         self.connected_clients = set()
@@ -845,6 +848,7 @@ class WALLEBackend:
             if websocket in self.connected_clients:
                 self.connected_clients.remove(websocket)
                 logger.info(f"Client {client_info} removed from connected clients")
+            self.lidar.unsubscribe(websocket)
 
             # Losing the client that was driving the robot stops it
             if websocket is self._control_link_ws:
@@ -880,6 +884,7 @@ class WALLEBackend:
                 hardware_status = await self.hardware_service.get_comprehensive_status()
                 hardware_status.update({
                     "camera_proxy": self.get_camera_proxy_status(),
+                "lidar": self.lidar.status(),
                     "stream_latency": 0.0
                 })
 
@@ -1138,6 +1143,12 @@ class WALLEBackend:
             except Exception as e:
                 logger.error(f"Health supervisor failed to start: {e}")
 
+            # Start the lidar receiver on the wired lidar network
+            try:
+                await self.lidar.start()
+            except Exception as e:
+                logger.error(f"Lidar receiver failed to start: {e}")
+
             # Start WebSocket server with version-appropriate method
             logger.info("Starting WebSocket server on port 8766")
 
@@ -1267,6 +1278,11 @@ class WALLEBackend:
                     await asyncio.wait_for(self.telemetry_task, timeout=2.0)
                 except (asyncio.CancelledError, asyncio.TimeoutError):
                     logger.info("Telemetry task stopped")
+
+            try:
+                await self.lidar.stop()
+            except Exception as e:
+                logger.debug(f"Lidar receiver stop: {e}")
 
             # 3. Close client connections
             if self.connected_clients:
@@ -1582,16 +1598,18 @@ def setup_logging():
     root_logger.addHandler(file_handler)
     root_logger.addHandler(console_handler)
 
-    # Set module-specific log levels
+    # Quiet third-party libraries
     logging.getLogger("websockets").setLevel(logging.WARNING)
     logging.getLogger("asyncio").setLevel(logging.WARNING)
-    logging.getLogger("modules.websocket_handler").setLevel(logging.INFO)
-    logging.getLogger("modules.shared_serial_manager").setLevel(logging.INFO)
-    logging.getLogger("modules.motion_system").setLevel(logging.DEBUG)
-    logging.getLogger("__main__").setLevel(logging.INFO)
 
     # Suppress GPIO warning on RPi5
     logging.getLogger("modules.gpio_compat").setLevel(logging.ERROR)
+
+    # Levels chosen on the Steam Deck Settings screen
+    levels = saved_log_levels(load_json_safe(Path("configs/hardware_config.json"), default={}))
+    applied = apply_log_levels(levels.get("debug_level"), levels.get("module_debug"))
+    if applied:
+        logging.getLogger(__name__).info(f"Log levels from config: {', '.join(applied)}")
 
 
 
@@ -1671,8 +1689,9 @@ def _espeak(text: str, backend) -> None:
 
 async def announce_network_info(backend):
     """
-    Speak the Steam Deck-facing IP (wlan1) and the ESP32 camera IP.
-    ESP32 IP is discovered from the neighbour table on wlan0ap.
+    Speak the Steam Deck-facing IP (wlan1), the ESP32 camera IP and the lidar IP.
+    ESP32 IP is discovered from the neighbour table on wlan0ap; the lidar IP is
+    the source address of its UDP packets.
     Audio is rendered via espeak --stdout and played through pygame.
     """
     await asyncio.sleep(8)
@@ -1707,6 +1726,17 @@ async def announce_network_info(backend):
         await asyncio.get_running_loop().run_in_executor(
             None, _espeak, "Camera not found", backend
         )
+
+    lidar = backend.lidar
+    if lidar.enabled:
+        await asyncio.sleep(1)
+        if lidar.is_connected():
+            spoken_lidar = ", ".join(lidar.status()["lidar_ip"].split("."))
+            text = f"Lidar: {spoken_lidar}"
+        else:
+            logger.warning("Lidar not sending packets")
+            text = "Lidar not found"
+        await asyncio.get_running_loop().run_in_executor(None, _espeak, text, backend)
 
 
 async def update_scene_registry(scenes_dir: Path):

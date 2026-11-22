@@ -1,637 +1,447 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Droid Deck Control</title>
-    <link rel="stylesheet" href="/static/css/styles.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070b14">
+<title>Droid Deck</title>
+<link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
-    <!-- Connection Overlay -->
-    <div id="connectionOverlay" class="connection-overlay">
-        <div class="connection-dialog">
-            <h2>Connecting to Droid Deck</h2>
-            <div class="spinner"></div>
-            <p>Establishing connection to robot backend...</p>
-            <button class="btn" onclick="connectWebSocket()">Retry Connection</button>
-        </div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M10 21v-6h4v6"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.5 4.4 13A4.8 4.8 0 0 1 12 7a4.8 4.8 0 0 1 7.6 6z"/></symbol>
+  <symbol id="i-servo" viewBox="0 0 24 24"><circle cx="7" cy="17" r="3.2"/><path d="m9.3 14.8 7.4-7.4"/><circle cx="18" cy="6" r="2.2"/><path d="M4 21h6"/></symbol>
+  <symbol id="i-pad" viewBox="0 0 24 24"><path d="M6.5 8h11a4.5 4.5 0 0 1 4.4 5.4l-.7 3.1a2.6 2.6 0 0 1-4.5 1.1L14.8 15H9.2l-1.9 2.6a2.6 2.6 0 0 1-4.5-1.1l-.7-3.1A4.5 4.5 0 0 1 6.5 8z"/><path d="M8 10.5v3M6.5 12h3"/><path d="M15.5 11h.01M17.5 13h.01"/></symbol>
+  <symbol id="i-cog" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v2.8M12 18.7v2.8M4.6 4.6l2 2M17.4 17.4l2 2M2.5 12h2.8M18.7 12h2.8M4.6 19.4l2-2M17.4 6.6l2-2"/><circle cx="12" cy="12" r="6.6"/></symbol>
+  <symbol id="i-clap" viewBox="0 0 24 24"><rect x="3" y="9" width="18" height="12" rx="2"/><path d="M3 9 4.2 4.6 20 3l1 6"/><path d="m8.5 4.1 1.8 4.9M14 3.6l1.8 5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.2 2.4 20h19.2z"/><path d="M12 10v4.5M12 17.4h.01"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v5h-5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m6 12.5 4 4 8-9"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v6c0 4.5 3.2 7.8 7.5 9 4.3-1.2 7.5-4.5 7.5-9V6z"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 17a8 8 0 1 1 16 0"/><path d="m12 17 4-6"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 3h11l4 4v14H5z"/><path d="M8 3v5h7V3M8 21v-7h8v7"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14"/></symbol>
+  <symbol id="i-sweep" viewBox="0 0 24 24"><path d="M3 12h3l3-7 6 14 3-7h3"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M6.3 6.6a8 8 0 1 0 11.4 0"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15M14 7l5 5-5 5"/></symbol>
+  <symbol id="leaf" viewBox="0 0 48 48"><path d="M8 40C8 20 20 8 42 6c-1 22-13 34-34 34z"/><path d="M8 40 26 22" stroke="#0b1220" stroke-width="2.4" stroke-linecap="round" fill="none"/></symbol>
+</svg>
+
+<div class="offline" id="offline" role="status">Connecting to the robot…</div>
+
+<header class="gutter">
+  <div class="bar">
+    <div class="brand"><svg aria-hidden="true"><use href="#leaf"/></svg><h1>DROID DECK</h1></div>
+    <div class="chips">
+      <span class="chip off" id="chipBackend"><span class="dot"><svg class="i"><use href="#i-x"/></svg></span><span class="t">Backend</span><b>Offline</b></span>
+      <span class="chip off" id="chipController"><span class="dot"><svg class="i"><use href="#i-x"/></svg></span><span class="t">Controller</span><b>None</b></span>
+      <span class="chip off" id="chipSystem"><span class="dot"><svg class="i"><use href="#i-check"/></svg></span><span class="t">System</span><b>–</b></span>
+      <span class="chip warn" id="chipCrowd" hidden><span class="dot"><svg class="i"><use href="#i-gauge"/></svg></span><span class="t">Crowd</span><b>–</b></span>
+      <button class="chip alert" id="failsafe" title="Failsafe on or off"><span class="dot"><svg class="i"><use href="#i-shield"/></svg></span><span class="t">Failsafe</span><b>–</b></button>
+      <span class="chip battery" id="chipBattery"><span class="cell"></span><b>–</b></span>
     </div>
+  </div>
+</header>
 
-    <!-- Header -->
-    <header class="header">
-        <div class="header-content">
-            <div class="logo">DROID DECK</div>
-            
-            <!-- Mobile failsafe button  -->
-            <button id="failsafeBtnMobile" 
-                    class="failsafe-btn failsafe-active mobile-failsafe-btn" 
-                    onclick="toggleFailsafe()"
-                    title="Toggle Failsafe Mode">
-                <span class="failsafe-icon">🛡️</span>
-                <span class="failsafe-text">FAILSAFE</span>
-            </button>
-            
-            <!-- Desktop stats  -->
-            <div class="header-stats">
-                <div class="stat-item">
-                    <div class="status-dot" id="wsStatus"></div>
-                    <span>Backend</span>
-                </div>
-                <div class="stat-item">
-                    <div class="status-dot" id="controllerStatus"></div>
-                    <span>Controller</span>
-                </div>
-                <div class="stat-item">
-                    <div class="status-dot" id="systemStatus"></div>
-                    <span>System</span>
-                </div>
-            </div>
+<main class="gutter" id="main">
+
+  <!-- HOME -->
+  <section class="screen" id="s-home">
+    <div class="home">
+      <section class="panel scenes" aria-label="Scenes">
+        <div class="cat-switch">
+          <button class="arrow" id="catPrev" aria-label="Previous category"><svg class="i"><use href="#i-left"/></svg></button>
+          <div class="cat-name"><h2 id="catName">All</h2><small id="catCount"></small></div>
+          <button class="arrow" id="catNext" aria-label="Next category"><svg class="i"><use href="#i-right"/></svg></button>
         </div>
-    </header>
-    <div class="mobile-status-bar">
-        <div class="stat-item">
-            <div class="status-dot" id="wsStatusMobile"></div>
-            <span>Backend</span>
-        </div>
-        <div class="stat-item">
-            <div class="status-dot" id="controllerStatusMobile"></div>
-            <span>Controller</span>
-        </div>
-        <div class="stat-item">
-            <div class="status-dot" id="systemStatusMobile"></div>
-            <span>System</span>
-        </div>
+        <div class="pills" id="pills"></div>
+        <div class="list" id="homeList" role="listbox" aria-label="Scenes in category"></div>
+      </section>
+      <div class="side">
+        <section class="panel card now" aria-live="polite">
+          <span class="label">Now playing</span>
+          <h3 id="nowName" class="idle">Nothing playing</h3>
+          <div class="now-meta" id="nowMeta"></div>
+          <div class="progress"><div id="nowBar"></div></div>
+          <div class="times"><span id="tNow">0.0s</span><span id="tTotal">–</span></div>
+        </section>
+        <section class="panel card">
+          <button class="estop" id="estop"><svg class="i"><use href="#i-alert"/></svg>EMERGENCY STOP</button>
+          <div class="trio">
+            <button class="act" id="stopScene"><svg class="i"><use href="#i-stop"/></svg>Stop<br>Scene</button>
+            <button class="act" id="homeServos"><svg class="i"><use href="#i-home"/></svg>Home<br>Servos</button>
+            <button class="act" id="refreshScenes"><svg class="i"><use href="#i-refresh"/></svg>Refresh<br>Scenes</button>
+          </div>
+          <div class="idle-row">
+            <span class="label">Idle mode</span>
+            <div class="idle-ctl" id="idleCtl"><span id="idleText">Off</span><button class="switch" id="idle" role="switch" aria-checked="false" aria-label="Idle mode"></button></div>
+          </div>
+        </section>
+      </div>
     </div>
+  </section>
 
-
-    <!-- Navigation -->
-    <nav class="navigation">
-        <div class="nav-container">
-            <div class="nav-item active" onclick="showScreen('home')">Home</div>
-            <div class="nav-item" onclick="showScreen('health')">Health</div>
-            <div class="nav-item" onclick="showScreen('servo')">Servos</div>
-            <div class="nav-item" onclick="showScreen('nema')">NEMA</div>
-            <div class="nav-item" onclick="showScreen('controller')">Controller</div>
-            <div class="nav-item" onclick="showScreen('scenes')">Scenes</div>
-            <div class="nav-item" onclick="showScreen('settings')">Settings</div>
+  <!-- CAMERA -->
+  <section class="screen" id="s-camera" hidden>
+    <div class="split">
+      <section class="panel card">
+        <div class="card-head">
+          <h2>Live view</h2>
+          <span class="status-line warn" id="camStatus">Stream stopped</span>
         </div>
-    </nav>
-
-    <!-- Main Content -->
-    <main class="main-container">
-        <!-- Home Screen -->
-        <div id="homeScreen" class="screen active">
-            <div class="glass-card">
-                <div class="card-title">Scene Control Center</div>
-                
-                <div class="category-selector" id="categorySelector">
-                    <div class="category-pills" id="categoryPills"></div>
-                </div>
-                
-                <div class="scene-navigation-info">
-                    <div class="nav-instruction">
-                        <span class="nav-key">←→</span> Change Category | 
-                        <span class="nav-key">↑↓</span> Select Scene | 
-                        <span class="nav-key">Enter</span> Play Scene
-                    </div>
-                    <div class="scene-counter" id="sceneCounter">0 / 0</div>
-                </div>
-                
-                <div class="scene-list-container" id="sceneListContainer">
-                    <div class="scene-list" id="sceneList"></div>
-                </div>
-                
-                <div class="scene-grid-container" id="sceneGridContainer" style="display: none;">
-                    <div class="scene-grid" id="sceneGrid"></div>
-                </div>
-            </div>
-            
-            <div class="glass-card">
-                <div class="card-title">Quick Actions</div>
-                <div class="action-grid">
-                    <button class="btn btn-danger" onclick="emergencyStop()">Emergency Stop</button>
-                    <button class="btn btn-secondary" onclick="stopCurrentScene()">Stop Scene</button>
-                    <button class="btn btn-secondary" onclick="refreshScenes()">Refresh Scenes</button>
-                    <button class="btn btn-secondary" onclick="homeAllServos()">Home Servos</button>
-                    <button class="btn btn-secondary" onclick="toggleSceneGrid()">Toggle Grid View</button>
-                </div>
-            </div>
-
-            <div class="glass-card">
-                <div class="card-title">Playback Mode</div>
-                <div class="action-grid">
-                    <button class="btn mode-btn" id="modeSequential" onclick="setPlayMode('sequential')">Sequential</button>
-                    <button class="btn mode-btn" id="modeRandom" onclick="setPlayMode('random')">Random</button>
-                    <button class="btn" id="idleToggleBtn" onclick="toggleIdleMode()">Idle: OFF</button>
-                </div>
-            </div>
+        <div class="viewer">
+          <img id="camImg" alt="Live camera stream" hidden>
+          <span class="live" id="camLive" hidden>LIVE</span>
+          <div class="placeholder" id="camPlaceholder"><svg class="i"><use href="#i-camera"/></svg><span id="camPlaceholderText">Start the stream to see the camera</span></div>
+          <span class="overlay-stats" id="camStats" hidden></span>
         </div>
-
-        <!-- Health Screen -->
-        <div id="healthScreen" class="screen">
-            <div class="glass-card">
-                <div class="card-title">System Telemetry</div>
-                <div class="health-grid" id="healthGrid">
-                    <div class="health-metric">
-                        <div class="health-value" id="cpuValue">--</div>
-                        <div class="health-label">CPU Usage</div>
-                        <div class="health-status" id="cpuStatus">Unknown</div>
-                    </div>
-                    <div class="health-metric">
-                        <div class="health-value" id="memoryValue">--</div>
-                        <div class="health-label">Memory Usage</div>
-                        <div class="health-status" id="memoryStatus">Unknown</div>
-                    </div>
-                    <div class="health-metric">
-                        <div class="health-value" id="batteryValue">--</div>
-                        <div class="health-label">Battery Voltage</div>
-                        <div class="health-status" id="batteryStatus">Unknown</div>
-                    </div>
-                    <div class="health-metric">
-                        <div class="health-value" id="tempValue">--</div>
-                        <div class="health-label">Temperature</div>
-                        <div class="health-status" id="tempStatus">Unknown</div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="glass-card">
-                <div class="card-title">Hardware Status</div>
-                <div class="control-grid" id="hardwareStatus">
-                    <div class="control-panel">
-                        <h4>Maestro Controllers</h4>
-                        <div class="health-metric">
-                            <div class="health-value" id="maestro1Status">--</div>
-                            <div class="health-label">Maestro 1</div>
-                        </div>
-                        <div class="health-metric">
-                            <div class="health-value" id="maestro2Status">--</div>
-                            <div class="health-label">Maestro 2</div>
-                        </div>
-                    </div>
-                    <div class="control-panel">
-                        <h4>Audio & Systems</h4>
-                        <div class="health-metric">
-                            <div class="health-value" id="audioStatus">--</div>
-                            <div class="health-label">Audio System</div>
-                        </div>
-                        <div class="health-metric">
-                            <div class="health-value" id="networkStats">--</div>
-                            <div class="health-label">Network</div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="glass-card">
-                <div class="card-title">Motion Pipeline Performance</div>
-                <div class="health-grid">
-                    <div class="health-metric">
-                        <div class="health-value" id="serialFpsValue">--</div>
-                        <div class="health-label">Serial FPS</div>
-                        <div class="health-status" id="serialFpsStatus">Unknown</div>
-                    </div>
-                    <div class="health-metric">
-                        <div class="health-value" id="blendMsValue">--</div>
-                        <div class="health-label">Blend Time (ms)</div>
-                        <div class="health-status" id="blendMsStatus">Unknown</div>
-                    </div>
-                    <div class="health-metric">
-                        <div class="health-value" id="serialCmdsValue">--</div>
-                        <div class="health-label">Cmds/sec</div>
-                        <div class="health-status" id="serialCmdsStatus">Unknown</div>
-                    </div>
-                    <div class="health-metric">
-                        <div class="health-value" id="activeChannelsValue">--</div>
-                        <div class="health-label">Active Channels</div>
-                        <div class="health-status" id="activeChannelsStatus">Unknown</div>
-                    </div>
-                </div>
-            </div>
+        <div class="btns">
+          <button class="btn primary grow" id="camToggle"><svg class="i"><use href="#i-play"/></svg>Start stream</button>
         </div>
-
-        <!-- Servo Screen -->
-        <div id="servoScreen" class="screen">
-            <div class="glass-card">
-                <div class="card-title">Servo Control Interface</div>
-                <div class="control-group">
-                    <label class="control-label">
-                        <span>Maestro Controller:</span>
-                        <select id="maestroSelect" class="setting-input" onchange="switchMaestro()">
-                            <option value="1">Maestro 1</option>
-                            <option value="2">Maestro 2</option>
-                        </select>
-                    </label>
-                </div>
-                <div id="servoControls" class="control-grid"></div>
-            </div>
-
-            <div class="glass-card">
-                <div class="card-title">Servo Actions</div>
-                <div class="action-grid">
-                    <button class="btn" onclick="getAllServoPositions()">Get All Positions</button>
-                    <button class="btn btn-secondary" onclick="homeAllServos()">Home All Servos</button>
-                    <button class="btn btn-secondary" onclick="sweepAllServos()">Sweep Test</button>
-                    <button class="btn btn-secondary" onclick="stopAllServos()">Stop All Movement</button>
-                </div>
-            </div>
+      </section>
+      <section class="panel card">
+        <div class="card-head"><h2>ESP32 camera</h2><span class="badge" id="camSettingsBadge">Not loaded</span></div>
+        <div class="field">
+          <span class="label">Resolution</span>
+          <select class="input" id="camRes">
+            <option value="0">QQVGA (160×120)</option><option value="1">QCIF (176×144)</option>
+            <option value="2">HQVGA (240×176)</option><option value="3">QVGA (320×240)</option>
+            <option value="4">CIF (400×296)</option><option value="5">HVGA (480×320)</option>
+            <option value="6">VGA (640×480)</option><option value="7">SVGA (800×600)</option>
+          </select>
         </div>
-
-        <!-- NEMA Screen -->
-        <div id="nemaScreen" class="screen">
-            <div class="nema-container">
-                <!-- Left Panel: Configuration -->
-                <div class="glass-card nema-config-panel">
-                    <div class="card-title">NEMA Configuration</div>
-                    
-                    <!-- Physical Configuration -->
-                    <div class="config-section">
-                        <h3 class="config-section-title">Physical Setup</h3>
-                        <div class="form-grid">
-                            <div class="form-group">
-                                <label>Lead Screw Pitch (mm/rev):</label>
-                                <input type="number" id="nemaLeadPitch" class="form-input" 
-                                       value="8.0" min="1" max="20" step="0.5"
-                                       onchange="updateNemaConfig('lead_screw_pitch', this.value)">
-                            </div>
-                            <div class="form-group">
-                                <label>Max Travel (cm):</label>
-                                <input type="number" id="nemaMaxTravel" class="form-input" 
-                                       value="20.0" min="5" max="100" step="1"
-                                       onchange="updateNemaConfig('max_travel_cm', this.value)">
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Position Limits -->
-                    <div class="config-section">
-                        <h3 class="config-section-title">Position Limits</h3>
-                        <div class="form-grid">
-                            <div class="form-group">
-                                <label>Min Position (cm):</label>
-                                <input type="number" id="nemaMinPos" class="form-input" 
-                                       value="0.0" min="0" step="0.1"
-                                       onchange="updateNemaPositionLimits()">
-                            </div>
-                            <div class="form-group">
-                                <label>Max Position (cm):</label>
-                                <input type="number" id="nemaMaxPos" class="form-input" 
-                                       value="20.0" min="0" step="0.1"
-                                       onchange="updateNemaPositionLimits()">
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Speed Configuration -->
-                    <div class="config-section">
-                        <h3 class="config-section-title">Speed & Acceleration</h3>
-                        
-                        <div class="form-group">
-                            <label>Homing Speed: <span id="nemaHomingSpeedValue">400</span> steps/s</label>
-                            <input type="range" id="nemaHomingSpeed" class="form-range"
-                                   min="100" max="1000" value="400" step="50"
-                                   oninput="updateNemaSpeedDisplay('nemaHomingSpeedValue', this.value)"
-                                   onchange="updateNemaConfig('homing_speed', this.value)">
-                        </div>
-
-                        <div class="form-group">
-                            <label>Normal Speed: <span id="nemaNormalSpeedValue">1000</span> steps/s</label>
-                            <input type="range" id="nemaNormalSpeed" class="form-range"
-                                   min="200" max="2000" value="1000" step="50"
-                                   oninput="updateNemaSpeedDisplay('nemaNormalSpeedValue', this.value)"
-                                   onchange="updateNemaConfig('normal_speed', this.value)">
-                        </div>
-
-                        <div class="form-group">
-                            <label>Max Speed: <span id="nemaMaxSpeedValue">1200</span> steps/s</label>
-                            <input type="range" id="nemaMaxSpeed" class="form-range"
-                                   min="500" max="3000" value="1200" step="100"
-                                   oninput="updateNemaSpeedDisplay('nemaMaxSpeedValue', this.value)"
-                                   onchange="updateNemaConfig('max_speed', this.value)">
-                        </div>
-
-                        <div class="form-group">
-                            <label>Acceleration: <span id="nemaAccelValue">800</span> steps/s²</label>
-                            <input type="range" id="nemaAccel" class="form-range"
-                                   min="100" max="2000" value="800" step="50"
-                                   oninput="updateNemaSpeedDisplay('nemaAccelValue', this.value)"
-                                   onchange="updateNemaConfig('acceleration', this.value)">
-                        </div>
-                    </div>
-
-                    <!-- Save Configuration -->
-                    <div class="action-grid">
-                        <button class="btn" onclick="saveNemaConfig()">💾 Save Config</button>
-                        <button class="btn btn-secondary" onclick="resetNemaConfig()">↺ Reset to Defaults</button>
-                    </div>
-                </div>
-
-                <!-- Right Panel: Control -->
-                <div class="glass-card nema-control-panel">
-                    <div class="card-title">NEMA Control</div>
-
-                    <!-- Status Display -->
-                    <div class="nema-status-display">
-                        <div class="status-item">
-                            <span class="status-label">State:</span>
-                            <span class="status-value" id="nemaState">Unknown</span>
-                        </div>
-                        <div class="status-item">
-                            <span class="status-label">Position:</span>
-                            <span class="status-value" id="nemaCurrentPos">--</span>
-                        </div>
-                        <div class="status-item">
-                            <span class="status-label">Homed:</span>
-                            <span class="status-indicator" id="nemaHomedIndicator">❌</span>
-                        </div>
-                        <div class="status-item">
-                            <span class="status-label">Enabled:</span>
-                            <span class="status-indicator" id="nemaEnabledIndicator">❌</span>
-                        </div>
-                    </div>
-
-                    <!-- Position Control -->
-                    <div class="nema-position-control">
-                        <div class="position-display-large" id="nemaPositionDisplay">
-                            0.0 cm
-                        </div>
-
-                        <label class="control-label">Target Position</label>
-                        <div class="position-slider-container">
-                            <input type="range" id="nemaPositionSlider" class="nema-position-slider"
-                                   min="0" max="200" value="0" step="1"
-                                   oninput="updateNemaPositionDisplay()"
-                                   onchange="sendNemaPosition()">
-                            <div class="slider-labels">
-                                <span id="nemaSliderMin">0.0</span>
-                                <span id="nemaSliderMax">20.0</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Control Buttons -->
-                    <div class="nema-controls">
-                        <button class="btn btn-success" onclick="toggleNemaEnable()" id="nemaEnableBtn">
-                            ⚡ ENABLE
-                        </button>
-                        
-                        <button class="btn" onclick="homeNema()">
-                            🏠 HOME
-                        </button>
-
-                        <button class="btn" onclick="toggleNemaSweep()" id="nemaSweepBtn">
-                            ▶️ TEST SWEEP
-                        </button>
-
-                        <button class="btn btn-danger" onclick="stopNema()">
-                            ⏹️ STOP
-                        </button>
-                    </div>
-
-                    <!-- Quick Position Buttons -->
-                    <div class="quick-positions">
-                        <h4>Quick Positions</h4>
-                        <div class="quick-pos-grid">
-                            <button class="btn btn-small" onclick="moveNemaToPosition(0)">Min (0cm)</button>
-                            <button class="btn btn-small" onclick="moveNemaToPosition(5)">5cm</button>
-                            <button class="btn btn-small" onclick="moveNemaToPosition(10)">10cm</button>
-                            <button class="btn btn-small" onclick="moveNemaToPosition(15)">15cm</button>
-                            <button class="btn btn-small" onclick="moveNemaToPosition(20)">Max (20cm)</button>
-                        </div>
-                    </div>
-                </div>
-            </div>
+        <div class="field"><span class="label">JPEG quality <span class="u">(lower is sharper)</span></span><div class="range"><input type="range" min="4" max="25" value="10" id="camQuality"><output>10</output></div></div>
+        <div class="field"><span class="label">Brightness</span><div class="range"><input type="range" min="-2" max="2" value="0" id="camBrightness"><output>0</output></div></div>
+        <div class="field"><span class="label">Contrast</span><div class="range"><input type="range" min="-2" max="2" value="0" id="camContrast"><output>0</output></div></div>
+        <div class="field"><span class="label">Saturation</span><div class="range"><input type="range" min="-2" max="2" value="0" id="camSaturation"><output>0</output></div></div>
+        <div>
+          <span class="label">Mirror</span>
+          <div class="toggle-row">Horizontal<button class="switch" id="camHMirror" role="switch" aria-checked="false" aria-label="Mirror horizontally"></button></div>
+          <div class="toggle-row">Vertical<button class="switch" id="camVFlip" role="switch" aria-checked="false" aria-label="Flip vertically"></button></div>
         </div>
-
-        <!-- Controller Screen -->
-        <div id="controllerScreen" class="screen">
-            <div class="glass-card">
-                <div class="card-title">Controller Management</div>
-                <div class="control-grid">
-                    <div class="control-panel">
-                        <h4>Controller Status</h4>
-                        <div class="nema-status" id="controllerStatusDisplay">
-                            <div class="nema-indicator" id="controllerIndicator"></div>
-                            <div>
-                                <div><strong id="controllerName">No Controller Connected</strong></div>
-                                <div id="controllerInfo">Connect a controller to the backend</div>
-                            </div>
-                        </div>
-                        <div class="action-grid">
-                            <button class="btn" onclick="requestControllerInfo()">Refresh Status</button>
-                            <button class="btn btn-secondary" onclick="startCalibration()">Start Calibration</button>
-                            <button class="btn btn-secondary" onclick="stopCalibration()">Stop Calibration</button>
-                        </div>
-                    </div>
-
-                    <div class="control-panel">
-                        <h4>Navigation Test</h4>
-                        <p>Use your controller's D-pad to test navigation:</p>
-                        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; max-width: 200px; margin: 1rem 0;">
-                            <div></div>
-                            <button class="btn btn-small" id="navUp">↑</button>
-                            <div></div>
-                            <button class="btn btn-small" id="navLeft">←</button>
-                            <button class="btn btn-small" id="navSelect">SEL</button>
-                            <button class="btn btn-small" id="navRight">→</button>
-                            <div></div>
-                            <button class="btn btn-small" id="navDown">↓</button>
-                            <div></div>
-                        </div>
-                        <div id="lastNavigation">Last navigation: None</div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="glass-card">
-                <div class="card-title">Controller Configuration</div>
-                <div class="control-grid">
-                    <div class="control-panel">
-                        <h4>Calibration Status</h4>
-                        <div id="calibrationStatus">
-                            <p>Controller calibration status will appear here</p>
-                        </div>
-                        <div class="action-grid">
-                            <button class="btn" onclick="saveControllerConfig()">Save Config</button>
-                            <button class="btn btn-secondary" onclick="loadControllerConfig()">Load Config</button>
-                            <button class="btn btn-secondary" onclick="resetCalibration()">Reset Calibration</button>
-                        </div>
-                    </div>
-
-                    <div class="control-panel">
-                        <h4>Input Mapping</h4>
-                        <div class="mapping-list" id="mappingList"></div>
-                        <div class="action-grid">
-                            <button class="btn" onclick="addNewMapping()">Add Mapping</button>
-                            <button class="btn btn-secondary" onclick="clearAllMappings()">Clear All</button>
-                            <button class="btn btn-secondary" onclick="loadDefaultMappings()">Load Defaults</button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="glass-card">
-                <div class="card-title">Mapping Editor</div>
-                <div class="mapping-editor" id="mappingEditor" style="display: none;">
-                    <div class="control-group">
-                        <label class="control-label">
-                            <span>Controller Input:</span>
-                            <select id="mappingInput" class="setting-input">
-                                <option value="">Select Input</option>
-                                <option value="button_a">Button A</option>
-                                <option value="button_b">Button B</option>
-                                <option value="button_x">Button X</option>
-                                <option value="button_y">Button Y</option>
-                                <option value="shoulder_left">Left Shoulder</option>
-                                <option value="shoulder_right">Right Shoulder</option>
-                                <option value="left_trigger">Left Trigger</option>
-                                <option value="right_trigger">Right Trigger</option>
-                                <option value="left_stick_x">Left Stick X</option>
-                                <option value="left_stick_y">Left Stick Y</option>
-                                <option value="right_stick_x">Right Stick X</option>
-                                <option value="right_stick_y">Right Stick Y</option>
-                                <option value="dpad_up">D-Pad Up</option>
-                                <option value="dpad_down">D-Pad Down</option>
-                                <option value="dpad_left">D-Pad Left</option>
-                                <option value="dpad_right">D-Pad Right</option>
-                            </select>
-                        </label>
-                    </div>
-
-                    <div class="control-group">
-                        <label class="control-label">
-                            <span>Behavior Type:</span>
-                            <select id="mappingBehavior" class="setting-input" onchange="updateMappingOptions()">
-                                <option value="">Select Behavior</option>
-                                <option value="direct_servo">Direct Servo Control</option>
-                                <option value="joystick_pair">Joystick Pair</option>
-                                <option value="differential_tracks">Differential Tracks</option>
-                                <option value="scene_trigger">Scene Trigger</option>
-                                <option value="toggle_scenes">Toggle Scenes</option>
-                                <option value="nema_stepper">NEMA Stepper</option>
-                                <option value="system_control">System Control</option>
-                            </select>
-                        </label>
-                    </div>
-
-                    <div id="mappingOptions"></div>
-
-                    <div class="action-grid">
-                        <button class="btn" onclick="saveMappingEdit()">Save Mapping</button>
-                        <button class="btn btn-secondary" onclick="cancelMappingEdit()">Cancel</button>
-                        <button class="btn btn-danger" onclick="deleteMappingEdit()">Delete</button>
-                    </div>
-                </div>
-            </div>
+        <div class="btns">
+          <button class="btn grow" id="camReload"><svg class="i"><use href="#i-refresh"/></svg>Reload</button>
+          <button class="btn primary grow" id="camApply"><svg class="i"><use href="#i-save"/></svg>Apply</button>
         </div>
+      </section>
+    </div>
+  </section>
 
-        <!-- Scenes Screen -->
-        <div id="scenesScreen" class="screen">
-            <div class="glass-card">
-                <div class="card-title">Scene Management</div>
-                <div class="action-grid" style="margin-bottom: 2rem;">
-                    <button class="btn" onclick="loadScenes()">Reload Scenes</button>
-                    <button class="btn btn-secondary" onclick="stopCurrentScene()">Stop Current Scene</button>
-                    <button class="btn btn-secondary" onclick="importScenesFromBackend()">Import Scenes</button>
-                    <button class="btn btn-secondary" onclick="exportSceneConfig()">Export Config</button>
-                </div>
-                <div id="scenesList" class="control-grid"></div>
-            </div>
+  <!-- HEALTH -->
+  <section class="screen" id="s-health" hidden>
+    <div class="grid-3">
+      <section class="panel card span-2">
+        <div class="card-head"><h2>Power</h2><span class="badge" id="powerBadge">–</span></div>
+        <div style="display:flex;gap:24px;align-items:flex-end;flex-wrap:wrap">
+          <div><span class="label">Pack</span><div class="big-v" id="hVolts">–<small> V</small></div></div>
+          <div style="flex:1;min-width:180px;display:flex;flex-direction:column;gap:8px">
+            <div class="flag-row"><span class="muted">Charge</span><span class="num" id="hCharge">–</span></div>
+            <div class="meter" id="hMeter"><i></i></div>
+          </div>
         </div>
-
-        <!-- Settings Screen -->
-        <div id="settingsScreen" class="screen">
-            <div class="glass-card">
-                <div class="card-title">Connection Settings</div>
-                <div class="settings-grid">
-                    <div class="setting-item">
-                        <label>Backend WebSocket URL:</label>
-                        <input type="text" class="setting-input" id="wsUrl" value="ws://10.1.1.230:8766">
-                    </div>
-                    <div class="setting-item">
-                        <label>Auto Reconnect:</label>
-                        <input type="checkbox" id="autoReconnect" checked>
-                    </div>
-                    <div class="setting-item">
-                        <label>Reconnect Interval (seconds):</label>
-                        <input type="number" class="setting-input" id="reconnectInterval" value="5" min="1" max="30">
-                    </div>
-                </div>
-                <div class="action-grid">
-                    <button class="btn" onclick="saveSettings()">Save Settings</button>
-                    <button class="btn btn-secondary" onclick="testConnection()">Test Connection</button>
-                    <button class="btn btn-secondary" onclick="resetToDefaults()">Reset to Defaults</button>
-                </div>
-            </div>
-
-            <div class="glass-card">
-                <div class="card-title">Interface Settings</div>
-                <div class="settings-grid">
-                    <div class="setting-item">
-                        <label>Theme:</label>
-                        <select class="setting-input" id="themeSelect" onchange="changeTheme()">
-                            <option value="modern">Modern Dark</option>
-                            <option value="wall-e">WALL-E Classic</option>
-                            <option value="star-wars">Star Wars</option>
-                        </select>
-                    </div>
-                    <div class="setting-item">
-                        <label>Update Interval (ms):</label>
-                        <input type="number" class="setting-input" id="updateInterval" value="5000" min="1000" max="30000" step="1000">
-                    </div>
-                    <div class="setting-item">
-                        <label>Enable Animations:</label>
-                        <input type="checkbox" id="enableAnimations" checked>
-                    </div>
-                </div>
-            </div>
-
-            <div class="glass-card">
-                <div class="card-title">Hardware</div>
-                <div class="settings-grid">
-                    <div class="setting-item">
-                        <label>Bluetooth Controller:</label>
-                        <input type="checkbox" id="bluetoothEnabled" onchange="toggleBluetooth(this.checked)">
-                    </div>
-                    <div class="setting-item">
-                        <label>Status:</label>
-                        <span id="bluetoothStatus">--</span>
-                    </div>
-                </div>
-            </div>
-
-            <div class="glass-card">
-                <div class="card-title">System Information</div>
-                <div id="systemInfo">
-                    <div class="setting-item">
-                        <label>Version:</label>
-                        <span>Droid Deck Web v2.0</span>
-                    </div>
-                    <div class="setting-item">
-                        <label>Last Update:</label>
-                        <span id="lastUpdate">--</span>
-                    </div>
-                    <div class="setting-item">
-                        <label>Connection Status:</label>
-                        <span id="connectionInfo">Disconnected</span>
-                    </div>
-                    <div class="setting-item">
-                        <label>Active Clients:</label>
-                        <span id="activeClients">0</span>
-                    </div>
-                </div>
-            </div>
+        <div class="metrics three">
+          <div class="metric"><span class="label">Tracks</span><span class="v" id="hTracks">–</span></div>
+          <div class="metric"><span class="label">Electronics</span><span class="v" id="hElectronics">–</span></div>
+          <div class="metric"><span class="label">Total</span><span class="v" id="hTotal">–</span></div>
         </div>
-    </main>
+        <div>
+          <div class="card-head"><span class="label">Pack voltage &amp; current · last 5 min</span>
+            <div class="legend"><span style="--c:var(--amber)">Volts</span><span style="--c:var(--blue)">Amps</span></div></div>
+          <svg class="spark" id="spark" viewBox="0 0 600 90" preserveAspectRatio="none" role="img" aria-label="Voltage and current trend"></svg>
+        </div>
+        <div class="alerts" id="hAlerts"></div>
+      </section>
+      <section class="panel card">
+        <div class="card-head"><h2>Motion</h2><span class="badge" id="motionBadge">–</span></div>
+        <div class="metrics">
+          <div class="metric"><span class="label">Mixer</span><span class="v" id="hMixer">–</span></div>
+          <div class="metric"><span class="label">Blend</span><span class="v" id="hBlend">–</span></div>
+          <div class="metric"><span class="label">Cmds/s</span><span class="v" id="hCmds">–</span></div>
+          <div class="metric"><span class="label">Active ch</span><span class="v" id="hActive">–</span></div>
+        </div>
+        <div class="flag-row"><span>Sabertooth temp</span><span class="num" id="hSabTemp">–</span></div>
+      </section>
+      <section class="panel card">
+        <div class="card-head"><h2>Maestros</h2></div>
+        <div class="flag-row"><div>Maestro 1<br><small class="muted" id="m1Detail">Head, eyes, hands</small></div><span class="badge" id="m1Badge">–</span></div>
+        <div class="flag-row"><div>Maestro 2<br><small class="muted" id="m2Detail">Arms, neck, eyelids, tracks</small></div><span class="badge" id="m2Badge">–</span></div>
+        <button class="btn" id="clearErrors">Clear errors</button>
+      </section>
+      <section class="panel card">
+        <div class="card-head"><h2>Raspberry Pi</h2></div>
+        <div class="metrics">
+          <div class="metric"><span class="label">CPU</span><span class="v" id="hCpu">–</span></div>
+          <div class="metric"><span class="label">Memory</span><span class="v" id="hMem">–</span></div>
+          <div class="metric"><span class="label">Temp</span><span class="v" id="hTemp">–</span></div>
+          <div class="metric"><span class="label">Clients</span><span class="v" id="hClients">–</span></div>
+        </div>
+        <div class="flag-row"><span>Under-voltage now</span><span class="badge" id="hUvNow">–</span></div>
+        <div class="flag-row"><span>Under-voltage or throttled since boot</span><span class="badge" id="hUvSince">–</span></div>
+      </section>
+      <section class="panel card">
+        <div class="card-head"><h2>Link</h2></div>
+        <div class="metrics">
+          <div class="metric"><span class="label">Round trip</span><span class="v" id="hPing">–</span></div>
+          <div class="metric"><span class="label">Pi hotspot sees</span><span class="v" id="hSignal">–</span></div>
+          <div class="metric"><span class="label">TX retries</span><span class="v" id="hRetries">–</span></div>
+          <div class="metric"><span class="label">Camera</span><span class="v text" id="hCamera">–</span></div>
+        </div>
+      </section>
+    </div>
+  </section>
 
-    <!-- Toast Notifications -->
-    <div class="toast-container" id="toastContainer"></div>
+  <!-- SERVOS -->
+  <section class="screen" id="s-servos" hidden>
+    <div class="screen-head">
+      <div class="seg-tabs" id="servoTabs">
+        <button aria-pressed="true" data-v="1">Maestro 1</button>
+        <button aria-pressed="false" data-v="2">Maestro 2</button>
+        <button aria-pressed="false" data-v="nema">NEMA stepper</button>
+      </div>
+      <div class="btns" id="servoActions">
+        <button class="btn" id="readPositions"><svg class="i"><use href="#i-download"/></svg>Read positions</button>
+        <button class="btn" id="goHome"><svg class="i"><use href="#i-home"/></svg>Go home</button>
+        <button class="btn primary" id="saveServos"><svg class="i"><use href="#i-save"/></svg>Save settings</button>
+      </div>
+    </div>
+    <div class="split" id="servoMaestro">
+      <section class="panel card">
+        <div class="card-head"><h2 id="mName">Maestro 1</h2><span class="status-line" id="mStatus">–</span></div>
+        <div class="list tall" id="chList"></div>
+      </section>
+      <section class="panel card">
+        <div class="card-head"><h2 id="chTitle">Edit channel</h2><span class="badge warn" id="liveBadge" hidden>LIVE</span></div>
+        <div class="field"><span class="label">Name</span><input class="input" id="chName" placeholder="Unnamed" autocomplete="off"></div>
+        <div class="fields three">
+          <div class="field"><span class="label">Min <span class="u">(µs)</span></span><div class="stepper" data-step="10"><button type="button">−</button><input id="fMin" inputmode="numeric"><button type="button">+</button></div></div>
+          <div class="field"><span class="label">Home <span class="u">(µs)</span></span><div class="stepper" data-step="10"><button type="button">−</button><input id="fHome" inputmode="numeric"><button type="button">+</button></div></div>
+          <div class="field"><span class="label">Max <span class="u">(µs)</span></span><div class="stepper" data-step="10"><button type="button">−</button><input id="fMax" inputmode="numeric"><button type="button">+</button></div></div>
+          <div class="field"><span class="label">Speed</span><div class="stepper" data-step="1"><button type="button">−</button><input id="fSpeed" inputmode="numeric"><button type="button">+</button></div></div>
+          <div class="field"><span class="label">Accel</span><div class="stepper" data-step="1"><button type="button">−</button><input id="fAccel" inputmode="numeric"><button type="button">+</button></div></div>
+          <div class="field"><span class="label">Current</span><div class="input num readout" id="fCur">–</div></div>
+        </div>
+        <div class="toggle-row">Live control<button class="switch" id="liveSw" role="switch" aria-checked="false" aria-label="Live control"></button></div>
+        <div class="field"><span class="label">Target position</span><div class="range"><input type="range" min="992" max="2000" value="1500" id="tgt"><output id="tgtOut">1500</output></div></div>
+        <div class="btns">
+          <button class="btn grow" id="sendTarget"><svg class="i"><use href="#i-arrow"/></svg>Move to target</button>
+          <button class="btn grow" id="sweepBtn"><svg class="i"><use href="#i-sweep"/></svg>Test sweep</button>
+        </div>
+        <p class="note" id="chNote">Speed and accel apply while live control is on; they are not saved.</p>
+      </section>
+    </div>
+    <div class="split" id="servoNema" hidden>
+      <section class="panel card">
+        <div class="card-head"><h2>NEMA stepper <small>arm lift · TB6600</small></h2><span class="badge" id="nemaBadge">–</span></div>
+        <div class="toggle-row">Motor enabled<button class="switch" id="nemaEnable" role="switch" aria-checked="false" aria-label="Motor enabled"></button></div>
+        <div style="display:flex;gap:24px;align-items:flex-end;flex-wrap:wrap">
+          <div><span class="label">Position</span><div class="big-v" id="nemaPos">–<small> cm</small></div></div>
+          <div style="flex:1;min-width:200px" class="field"><span class="label">Target position</span><div class="range"><input type="range" min="0" max="20" step="0.1" value="0" id="nemaTgt"><output id="nemaOut">0.0 cm</output></div></div>
+        </div>
+        <div class="btns">
+          <button class="btn primary grow" id="nemaMove"><svg class="i"><use href="#i-arrow"/></svg>Move</button>
+          <button class="btn grow" id="nemaHome"><svg class="i"><use href="#i-home"/></svg>Home</button>
+          <button class="btn grow" id="nemaSweep"><svg class="i"><use href="#i-sweep"/></svg>Start sweep</button>
+        </div>
+      </section>
+      <section class="panel card">
+        <div class="card-head"><h2>Motion settings</h2></div>
+        <div class="fields">
+          <div class="field"><span class="label">Normal speed <span class="u">(steps/s)</span></span><div class="stepper" data-step="100"><button type="button">−</button><input id="nNormal" inputmode="numeric"><button type="button">+</button></div></div>
+          <div class="field"><span class="label">Homing speed <span class="u">(steps/s)</span></span><div class="stepper" data-step="100"><button type="button">−</button><input id="nHoming" inputmode="numeric"><button type="button">+</button></div></div>
+          <div class="field"><span class="label">Acceleration <span class="u">(steps/s²)</span></span><div class="stepper" data-step="100"><button type="button">−</button><input id="nAccel" inputmode="numeric"><button type="button">+</button></div></div>
+          <div class="field"><span class="label">Min position (cm)</span><div class="stepper" data-step="0.1"><button type="button">−</button><input id="nMin" inputmode="decimal"><button type="button">+</button></div></div>
+          <div class="field"><span class="label">Max position (cm)</span><div class="stepper" data-step="0.1"><button type="button">−</button><input id="nMax" inputmode="decimal"><button type="button">+</button></div></div>
+        </div>
+        <button class="btn primary" id="nemaSave"><svg class="i"><use href="#i-save"/></svg>Save NEMA settings</button>
+      </section>
+    </div>
+  </section>
 
-    <!-- Scripts -->
-    <script src="/static/js/vendor/socket.io.min.js"></script>
-    <script src="/static/js/app-state.js"></script>
-    <script src="/static/js/socket-handler.js"></script>
-    <script src="/static/js/ui-functions.js"></script>
-    <script src="/static/js/scene-editor.js"></script>
+  <!-- CONTROLLER -->
+  <section class="screen" id="s-controller" hidden>
+    <div class="screen-head">
+      <div class="seg-tabs" id="ctlTabs">
+        <button aria-pressed="true" data-v="map">Mappings</button>
+        <button aria-pressed="false" data-v="bt">Bluetooth &amp; calibration</button>
+      </div>
+      <div class="btns" id="mapActions">
+        <span class="badge warn" id="mapDirty" style="align-self:center" hidden>Unsaved changes</span>
+        <button class="btn" id="mapAdd"><svg class="i"><use href="#i-plus"/></svg>Add mapping</button>
+        <button class="btn primary" id="mapSave"><svg class="i"><use href="#i-save"/></svg>Save all</button>
+      </div>
+    </div>
+    <div class="split" id="ctlMap">
+      <section class="panel card">
+        <div class="card-head"><h2>Mappings <small id="mapCount"></small></h2></div>
+        <div class="cat-chips" id="mapFilter"></div>
+        <div class="list tall" id="mapList"></div>
+      </section>
+      <section class="panel card">
+        <div class="card-head"><h2 id="mapTitle">Edit mapping</h2></div>
+        <div id="mapEditor" class="stack" style="gap:12px"></div>
+      </section>
+    </div>
+    <div class="split even" id="ctlBt" hidden>
+      <section class="panel card">
+        <div class="card-head"><h2>Bluetooth controller</h2><span class="badge" id="btBadge">–</span></div>
+        <div class="toggle-row">Bluetooth controller support<button class="switch" id="btEnable" role="switch" aria-checked="false" aria-label="Bluetooth controller support"></button></div>
+        <div class="metrics">
+          <div class="metric"><span class="label">Controller</span><span class="v text" id="btName">–</span></div>
+          <div class="metric"><span class="label">Layout</span><span class="v text" id="btType">–</span></div>
+          <div class="metric"><span class="label">Axes / buttons</span><span class="v" id="btCounts">–</span></div>
+          <div class="metric"><span class="label">Calibrated</span><span class="v text" id="btCal">–</span></div>
+        </div>
+        <p class="note">Off by default. When on, the Pi watches for a paired controller and its d-pad drives the Home screen.</p>
+      </section>
+      <section class="panel card">
+        <div class="card-head"><h2>Calibration</h2><span class="badge" id="calBadge">Stopped</span></div>
+        <div class="stick-pair">
+          <div><div class="stick" id="stickL" style="--dz:12%"><b></b><i></i></div><div class="stick-label" id="stickLLabel">Left stick</div></div>
+          <div><div class="stick" id="stickR" style="--dz:12%"><b></b><i></i></div><div class="stick-label" id="stickRLabel">Right stick</div></div>
+        </div>
+        <p class="note">Start, move both sticks to every edge, then save. The dashed box shows the range recorded so far.</p>
+        <div class="fields">
+          <div class="field"><span class="label">Left dead zone</span><div class="range"><input type="range" min="0" max="30" value="12" id="dzL"><output id="dzLOut">0.12</output></div></div>
+          <div class="field"><span class="label">Right dead zone</span><div class="range"><input type="range" min="0" max="30" value="12" id="dzR"><output id="dzROut">0.12</output></div></div>
+        </div>
+        <div class="btns">
+          <button class="btn grow" id="calToggle">Start calibration</button>
+          <button class="btn primary grow" id="calSave"><svg class="i"><use href="#i-save"/></svg>Save calibration</button>
+          <button class="btn grow" id="calReset">Reset</button>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <!-- SCENES -->
+  <section class="screen" id="s-scenes" hidden>
+    <div class="screen-head">
+      <h2>Scene editor</h2>
+      <div class="btns">
+        <span class="badge warn" style="align-self:center" id="sceneDirty" hidden></span>
+        <button class="btn" id="sceneAdd"><svg class="i"><use href="#i-plus"/></svg>Add scene</button>
+        <button class="btn" id="sceneRefresh"><svg class="i"><use href="#i-refresh"/></svg>Refresh</button>
+        <button class="btn primary" id="sceneSave"><svg class="i"><use href="#i-save"/></svg>Save configuration</button>
+      </div>
+    </div>
+    <div class="split">
+      <section class="panel card">
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <input class="input" placeholder="Search scenes" id="sceneSearch" style="flex:1;min-width:160px" autocomplete="off">
+          <select class="input" id="sceneCat" style="width:auto"></select>
+        </div>
+        <div class="list tall" id="edList"></div>
+      </section>
+      <section class="panel card" id="edPanel">
+        <div class="card-head"><h2>Edit scene</h2></div>
+        <div class="fields">
+          <div class="field wide"><span class="label">Name</span><input class="input" id="edName" autocomplete="off"></div>
+          <div class="field wide"><span class="label">Categories</span><div class="cat-chips" id="edCats"></div></div>
+        </div>
+        <div class="toggle-row"><span style="display:flex;gap:8px;align-items:center"><svg class="i"><use href="#i-note"/></svg>Audio</span><button class="switch" id="edAudio" role="switch" aria-checked="false" aria-label="Audio"></button></div>
+        <select class="input mono" id="edFile"></select>
+        <div class="toggle-row"><span style="display:flex;gap:8px;align-items:center"><svg class="i"><use href="#i-film"/></svg>Animation</span><button class="switch" id="edAnim" role="switch" aria-checked="false" aria-label="Animation"></button></div>
+        <select class="input" id="edBottango"></select>
+        <div class="fields">
+          <div class="field"><span class="label">Audio delay (ms)</span><div class="stepper" data-step="50"><button type="button">−</button><input id="edDelay" inputmode="numeric"><button type="button">+</button></div></div>
+          <div class="field"><span class="label">Duration</span><div class="input num readout" id="edDur">–</div></div>
+        </div>
+        <div class="btns">
+          <button class="btn primary grow" id="edTest"><svg class="i"><use href="#i-play"/></svg>Test</button>
+          <button class="btn danger" id="edDelete"><svg class="i"><use href="#i-trash"/></svg>Delete</button>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section class="screen" id="s-settings" hidden>
+    <div class="screen-head">
+      <h2>Settings</h2>
+    </div>
+    <div class="grid-3">
+      <section class="panel card">
+        <div class="card-head"><h2>Sound</h2></div>
+        <div class="field"><span class="label">System volume</span><div class="range"><input type="range" min="0" max="100" step="5" value="70" id="volume"><output id="volumeOut">70%</output></div></div>
+        <p class="note">Applied when you let go of the slider and kept after a restart.</p>
+      </section>
+      <section class="panel card">
+        <div class="card-head"><h2>Drive</h2></div>
+        <div class="toggle-row">Crowd mode<button class="switch" id="crowd" role="switch" aria-checked="true" aria-label="Crowd mode"></button></div>
+        <div class="field"><span class="label">Speed limit</span><div class="range"><input type="range" min="10" max="100" step="5" value="60" id="crowdSpeed"><output id="crowdOut">60%</output></div></div>
+        <p class="note">Caps the track speed. Crowd mode is always on when the robot starts.</p>
+      </section>
+      <section class="panel card">
+        <div class="card-head"><h2>Network</h2></div>
+        <div class="field"><span class="label">ESP32 camera stream</span><input class="input mono" id="esp32Url" placeholder="http://10.43.0.80:81/stream" autocomplete="off"></div>
+        <div class="btns">
+          <button class="btn grow" id="netTest">Test camera</button>
+          <button class="btn primary grow" id="esp32Save"><svg class="i"><use href="#i-save"/></svg>Apply</button>
+        </div>
+        <p class="note" id="netResult"></p>
+      </section>
+      <section class="panel card span-2">
+        <div class="card-head"><h2>Battery</h2><span class="muted num" style="font-weight:700;font-size:13px" id="batSummary">–</span></div>
+        <div class="fields three">
+          <div class="field"><span class="label">Type</span><select class="input" id="batType"></select></div>
+          <div class="field"><span class="label">Series</span><select class="input" id="batSeries"></select></div>
+          <div class="field"><span class="label">Packs in parallel</span><div class="stepper" data-step="1"><button type="button">−</button><input id="batPacks" inputmode="numeric"><button type="button">+</button></div></div>
+          <div class="field" id="batParallelField"><span class="label">Cells in parallel</span><div class="stepper" data-step="1"><button type="button">−</button><input id="batParallel" inputmode="numeric"><button type="button">+</button></div></div>
+          <div class="field" id="batCellField"><span class="label">Cell mAh</span><div class="stepper" data-step="100"><button type="button">−</button><input id="batCell" inputmode="numeric"><button type="button">+</button></div></div>
+          <div class="field" id="batAhField" hidden><span class="label">Battery Ah</span><div class="stepper" data-step="1"><button type="button">−</button><input id="batAh" inputmode="numeric"><button type="button">+</button></div></div>
+        </div>
+        <div class="flag-row"><span class="muted">Alerts</span><span class="num" id="batAlerts">–</span></div>
+        <p class="note" id="batWarn" hidden></p>
+        <div class="btns"><button class="btn primary" id="batSave"><svg class="i"><use href="#i-save"/></svg>Save battery</button></div>
+      </section>
+      <section class="panel card">
+        <div class="card-head"><h2>Logging</h2></div>
+        <div class="fields" id="logFields"></div>
+        <button class="btn primary" id="logSave"><svg class="i"><use href="#i-save"/></svg>Apply levels</button>
+        <p class="note">Applies on the robot straight away and is kept after a restart.</p>
+      </section>
+      <section class="panel card span-2">
+        <div class="card-head"><h2>Robot</h2></div>
+        <div class="field"><span class="label">Update backend from GitHub</span>
+          <div style="display:flex;gap:8px"><select class="input" id="updBranch" style="flex:1"><option>main</option><option>dev</option></select><button class="btn" id="updBtn"><svg class="i"><use href="#i-download"/></svg>Update</button></div>
+        </div>
+        <div class="progress-steps" id="updProgress" hidden></div>
+        <div class="btns">
+          <button class="btn grow" data-pi="restart"><svg class="i"><use href="#i-refresh"/></svg>Restart Pi</button>
+          <button class="btn danger grow" data-pi="shutdown"><svg class="i"><use href="#i-power"/></svg>Shut down Pi</button>
+        </div>
+        <div class="confirm" id="piConfirm" hidden><span id="piQ" style="flex:1"></span><button class="btn" id="piNo">Cancel</button><button class="btn danger" id="piYes">Restart</button></div>
+      </section>
+    </div>
+  </section>
+</main>
+
+<div class="tabbar gutter">
+  <nav id="tabs" aria-label="Screens">
+    <button class="tab" data-s="home" aria-current="page"><svg class="i"><use href="#i-home"/></svg>Home</button>
+    <button class="tab" data-s="camera"><svg class="i"><use href="#i-camera"/></svg>Camera</button>
+    <button class="tab" data-s="health"><svg class="i"><use href="#i-heart"/></svg>Health</button>
+    <button class="tab" data-s="servos"><svg class="i"><use href="#i-servo"/></svg>Servos</button>
+    <button class="tab" data-s="controller"><svg class="i"><use href="#i-pad"/></svg>Controller</button>
+    <button class="tab" data-s="scenes"><svg class="i"><use href="#i-clap"/></svg>Scenes</button>
+    <button class="tab" data-s="settings"><svg class="i"><use href="#i-cog"/></svg>Settings</button>
+  </nav>
+</div>
+<div class="toast" id="toast" role="status" hidden></div>
+
+<script src="/static/js/vendor/socket.io.min.js"></script>
+<script src="/static/js/app.js"></script>
 </body>
 </html>

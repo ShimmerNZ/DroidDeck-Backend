@@ -262,6 +262,39 @@ EOF
 }
 
 # ---------------------------------------------------------------------------
+# Lidar network (wired eth0 to the Unitree L2)
+# ---------------------------------------------------------------------------
+
+setup_lidar_network() {
+    print_step "Setting up wired lidar network on eth0..."
+
+    # The L2 sends its UDP point stream to a fixed target address, so eth0
+    # gets that address statically. No gateway and never-default keep it
+    # from ever taking over the Pi's internet route.
+    if ! nmcli con show "Walle-Lidar" &>/dev/null; then
+        print_status "Creating Walle-Lidar profile (10.44.0.1/24)..."
+        sudo nmcli con add type ethernet ifname eth0 con-name "Walle-Lidar" autoconnect yes \
+            ipv4.method manual \
+            ipv4.addresses 10.44.0.1/24 \
+            ipv4.never-default yes \
+            ipv6.method disabled
+
+        sudo nmcli con up "Walle-Lidar" || print_warning "Could not activate lidar network yet - it will come up when the lidar is connected"
+    else
+        print_status "Walle-Lidar profile already exists - skipping"
+    fi
+
+    # Room for bursts of lidar packets: the receiver asks for a 4 MB socket
+    # buffer, which the kernel caps at rmem_max unless this is raised
+    if ! grep -q "net.core.rmem_max=4194304" /etc/sysctl.d/99-lidar.conf 2>/dev/null; then
+        echo "net.core.rmem_max=4194304" | sudo tee /etc/sysctl.d/99-lidar.conf > /dev/null
+        sudo sysctl -w net.core.rmem_max=4194304 > /dev/null
+    fi
+
+    print_success "Lidar network configured (Pi 10.44.0.1, L2 expected at 10.44.0.62, UDP 6201)"
+}
+
+# ---------------------------------------------------------------------------
 # ESP32 hotspot (onboard wlan0 virtual AP for 2.4GHz devices)
 # ---------------------------------------------------------------------------
 
@@ -396,6 +429,11 @@ EOF
         sudo tee /etc/sudoers.d/droiddeck-restart > /dev/null
     sudo chmod 440 /etc/sudoers.d/droiddeck-restart
 
+    # Allow Restart Pi and Shut down Pi from the Steam Deck and web UI
+    echo "$CURRENT_USER ALL=(ALL) NOPASSWD: /bin/systemctl reboot, /bin/systemctl poweroff" | \
+        sudo tee /etc/sudoers.d/droiddeck-power > /dev/null
+    sudo chmod 440 /etc/sudoers.d/droiddeck-power
+
     print_success "Service installed and enabled: ${SERVICE_NAME}"
     print_status "Start now with: sudo systemctl start ${SERVICE_NAME}"
     print_status "View logs with: journalctl -u ${SERVICE_NAME} -f"
@@ -442,6 +480,7 @@ main() {
     setup_smb_share
     setup_wifi_hotspot
     setup_esp32_hotspot
+    setup_lidar_network
     setup_systemd_service
     verify_configs
 

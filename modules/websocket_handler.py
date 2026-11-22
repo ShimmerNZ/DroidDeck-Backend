@@ -15,6 +15,7 @@ from typing import Dict, Any, Optional
 
 from modules.attention_controller import AttentionController, MotionMixerGazeOutput as AttentionMotionMixerGazeOutput
 from modules.config_store import ConfigStore
+from modules.log_levels import LOG_GROUPS, apply_log_levels
 from modules.pi_status import PiStatusMonitor
 from modules.file_utils import save_json_atomic
 from modules.battery_profile import build_profile, chemistry_table, normalise_config, public_profile
@@ -140,6 +141,11 @@ class WebSocketMessageHandler:
             "get_failsafe_state": self._handle_get_failsafe_state,
             "mode": self._handle_mode_control,
             "clear_maestro_errors": self._handle_clear_maestro_errors,
+            "pi_control": self._handle_pi_control,
+
+            # Lidar
+            "lidar_stream": self._handle_lidar_stream,
+            "get_lidar_status": self._handle_get_lidar_status,
 
             # Remote update
             "server_update": self._handle_server_update,
@@ -1743,8 +1749,71 @@ class WebSocketMessageHandler:
             logger.error(f"Error handling mode control: {e}")
             await self._send_error_response(websocket, f"Mode error: {str(e)}")
     
+    PI_POWER_COMMANDS = {
+        "restart": ["sudo", "-n", "/bin/systemctl", "reboot"],
+        "shutdown": ["sudo", "-n", "/bin/systemctl", "poweroff"],
+    }
+
+    async def _handle_pi_control(self, websocket, data: Dict[str, Any]):
+        """Restart or shut down the Raspberry Pi. Failsafe engages first so nothing
+        moves while the backend stops."""
+        action = data.get("action")
+        command = self.PI_POWER_COMMANDS.get(action)
+        if command is None:
+            await self._send_error_response(websocket, f"Unknown Pi action: {action}")
+            return
+
+        logger.warning(f"Pi {action} requested")
+        try:
+            if hasattr(self.backend, "set_failsafe_mode"):
+                await self.backend.set_failsafe_mode(True)
+        except Exception as e:
+            logger.error(f"Could not engage failsafe before Pi {action}: {e}")
+
+        await self.backend.broadcast_message({
+            "type": "pi_control_response",
+            "action": action,
+            "success": True,
+            "message": "The Pi is restarting" if action == "restart" else "The Pi is shutting down",
+            "timestamp": time.time()
+        })
+
+        async def run_command():
+            # Give the reply time to reach every client before the network drops
+            await asyncio.sleep(1.5)
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                _, stderr = await proc.communicate()
+                if proc.returncode != 0:
+                    reason = stderr.decode("utf-8", errors="replace").strip()
+                    logger.error(f"Pi {action} failed ({proc.returncode}): {reason}")
+                    await self.backend.broadcast_message({
+                        "type": "pi_control_response",
+                        "action": action,
+                        "success": False,
+                        "message": "The Pi refused the command. Re-run install.sh to add the restart and shutdown permission.",
+                        "timestamp": time.time()
+                    })
+            except Exception as e:
+                logger.error(f"Pi {action} failed: {e}")
+
+        spawn(run_command())
+
     # ==================== UTILITY METHODS ====================
     
+    async def _handle_lidar_stream(self, websocket, data: Dict[str, Any]):
+        """Start or stop the binary lidar point stream for this client."""
+        lidar = self.backend.lidar
+        if data.get("enable", True):
+            lidar.subscribe(websocket)
+        else:
+            lidar.unsubscribe(websocket)
+        await self._send_websocket_message(websocket, {"type": "lidar_status", **lidar.status()})
+
+    async def _handle_get_lidar_status(self, websocket, data: Dict[str, Any]):
+        await self._send_websocket_message(websocket, {"type": "lidar_status", **self.backend.lidar.status()})
+
     async def _send_websocket_message(self, websocket, message: dict):
         """Send message to specific websocket client with error handling"""
         try:
@@ -2025,37 +2094,28 @@ class WebSocketMessageHandler:
             return False
 
     async def _handle_debug_levels_update(self, websocket, data: Dict[str, Any]):
-        """Apply debug log level changes to running loggers without restart"""
+        """Apply log levels from the Deck Settings screen and keep them for the next start"""
         try:
-            import logging as _logging
-
-            # Module name mapping: settings key -> actual Python logger name(s)
-            module_logger_map = {
-                "camera":   ["camera_proxy", "camera_screen"],
-                "servo":    ["hardware_service", "motion_system", "shared_serial_manager"],
-                "network":  ["websocket_handler", "webapp"],
-            }
-
-            global_level = data.get("debug_level", "").upper()
+            debug_level = data.get("debug_level")
             module_debug = data.get("module_debug", {})
+            applied = apply_log_levels(debug_level, module_debug)
+            logger.info(f"Debug levels updated: {', '.join(applied) or 'nothing recognised'}")
 
-            applied = []
+            # Load, merge and save atomically so other hardware_config.json values are kept
+            try:
+                hw_config = await self.config_store.aload("hardware_config", {})
+                logging_section = hw_config.setdefault("hardware", {}).setdefault("logging", {})
+                if debug_level:
+                    logging_section["debug_level"] = str(debug_level).upper()
+                saved_modules = logging_section.setdefault("module_debug", {})
+                saved_modules.update({
+                    group: str(level).upper() for group, level in module_debug.items()
+                    if group in LOG_GROUPS
+                })
+                await self.config_store.asave("hardware_config", hw_config)
+            except Exception as e:
+                logger.warning(f"Could not save debug levels to hardware_config: {e}")
 
-            if global_level and hasattr(_logging, global_level):
-                _logging.getLogger().setLevel(getattr(_logging, global_level))
-                applied.append(f"root={global_level}")
-
-            for key, level_str in module_debug.items():
-                level_str = level_str.upper()
-                if not hasattr(_logging, level_str):
-                    continue
-                level = getattr(_logging, level_str)
-                targets = module_logger_map.get(key, [key])
-                for name in targets:
-                    _logging.getLogger(name).setLevel(level)
-                    applied.append(f"{name}={level_str}")
-
-            logger.info(f"Debug levels updated: {', '.join(applied)}")
             await self._send_websocket_message(websocket, {
                 "type": "debug_levels_updated",
                 "success": True,
