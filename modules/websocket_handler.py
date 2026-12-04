@@ -77,6 +77,7 @@ class WebSocketMessageHandler:
             lidar.motion_enabled = lambda: not getattr(self.backend, "failsafe_active", True)
             lidar.tilt_callbacks.append(self._on_lidar_tilt)
             lidar.bump_callbacks.append(self._on_lidar_bump)
+            lidar.brake_callbacks.append(self._on_lidar_brake)
             if motion_mixer is not None:
                 self.head_lag = HeadLag(motion_mixer, lidar, lidar.config["head_lag"],
                                         holding_gaze=self.attention.holding_gaze,
@@ -165,6 +166,7 @@ class WebSocketMessageHandler:
             "lidar_stream": self._handle_lidar_stream,
             "get_lidar_status": self._handle_get_lidar_status,
             "lidar_level_floor": self._handle_lidar_level_floor,
+            "lidar_set_active": self._handle_lidar_set_active,
 
             # Remote update
             "server_update": self._handle_server_update,
@@ -1895,6 +1897,42 @@ class WebSocketMessageHandler:
     def _on_lidar_bump(self, jolt_g: float):
         spawn(self.backend.broadcast_message({"type": "lidar_alert", "kind": "bump", "level": "info",
                                               "jolt_g": round(jolt_g, 2), "timestamp": time.time()}))
+
+    def _on_lidar_brake(self, clearance_m: float, allowed: float):
+        spawn(self.backend.broadcast_message({"type": "lidar_alert", "kind": "brake", "level": "warning",
+                                              "clearance_m": round(clearance_m, 2),
+                                              "allowed_percent": round(allowed * 100),
+                                              "timestamp": time.time()}))
+
+    async def _handle_lidar_set_active(self, websocket, data: Dict[str, Any]):
+        """Lidar on/off switch from the Lidar screen: apply, save, and tell every frontend."""
+        lidar = self.backend.lidar
+        active = bool(data.get("active", True))
+        lidar.set_active(active)
+        if not self._save_lidar_setting("active", active):
+            logger.warning("Lidar on/off applied but not saved to hardware_config.json")
+        self.backend.config.setdefault("hardware", {}).setdefault("lidar", {})["active"] = active
+        await self.backend.broadcast_message({"type": "lidar_status", **self._lidar_status()})
+
+    @staticmethod
+    def _save_lidar_setting(key: str, value) -> bool:
+        """Write one lidar setting into hardware_config.json, keeping every other value."""
+        from pathlib import Path
+        path = Path("configs/hardware_config.json")
+        try:
+            file_config = load_json_safe(path, default=None)
+            if not isinstance(file_config, dict) or not isinstance(file_config.get("hardware"), dict):
+                logger.error("hardware_config.json could not be read - lidar setting not saved")
+                return False
+            lidar_cfg = file_config["hardware"].get("lidar")
+            if not isinstance(lidar_cfg, dict):
+                lidar_cfg = {}
+            lidar_cfg[key] = value
+            file_config["hardware"]["lidar"] = lidar_cfg
+            return bool(save_json_atomic(path, file_config))
+        except Exception as e:
+            logger.error(f"Failed to save lidar setting {key}: {e}")
+            return False
 
     async def _handle_lidar_level_floor(self, websocket, data: Dict[str, Any]):
         """Measure the mount tilt and height from the floor, then save and apply them."""

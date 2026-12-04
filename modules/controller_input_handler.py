@@ -697,9 +697,19 @@ class DifferentialTracksHandler(BehaviorHandler):
                 # For non-axis inputs, treat as forward/backward
                 self.last_forward = controller_input.raw_value * forward_sensitivity
 
+            # Auto-brake: cap forward drive to what can stop before an obstacle in the path
+            forward = self.last_forward
+            guard = getattr(self.processor, 'drive_guard', None) if self.processor else None
+            if guard is not None:
+                factor = self.processor.drive_speed_factor() if hasattr(self.processor, 'drive_speed_factor') else 1.0
+                try:
+                    forward = guard(forward, factor)
+                except Exception as e:
+                    self.logger.error(f"Drive guard error: {e}")
+
             # Calculate differential steering
             left_speed, right_speed = self._calculate_differential_steering(
-                self.last_turn, self.last_forward
+                self.last_turn, forward
             )
 
             # Compensate for motor wiring polarity after mixing so steering

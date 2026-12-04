@@ -82,6 +82,22 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "body_box_m": {"min": [-0.45, -0.45, -0.05], "max": [0.45, 0.45, 1.4]},
     "range_m": [0.1, 15.0],
     "floor_cut_m": 0.06,
+    "active": True,
+    "brake": {
+        "enabled": True,
+        "forward_positive": True,
+        "top_speed_mps": 1.0,
+        "half_width_m": 0.43,
+        "margin_m": 0.1,
+        "max_z_m": 1.5,
+        "lookahead_m": 4.0,
+        "min_points": 6,
+        "reaction_s": 0.35,
+        "decel_mps2": 1.5,
+        "buffer_m": 0.25,
+        "max_age_s": 0.4,
+        "alert_interval_s": 1.0,
+    },
     "voxel_m": 0.05,
     "stream_hz": 10,
     "compress": True,
@@ -275,6 +291,10 @@ class LidarReceiver:
         self.pose_source: Optional[Callable[[], Optional[Tuple[float, float]]]] = None
         self.driving_source: Optional[Callable[[], Optional[bool]]] = None
         self.tilt_callbacks: List[Callable[[str, float], None]] = []
+        self.brake_callbacks: List[Callable[[float, float], None]] = []
+        self.clearance_m: Optional[float] = None
+        self._clearance_time = 0.0
+        self._last_brake_alert = 0.0
         self.bump_callbacks: List[Callable[[float], None]] = []
         self._recent: deque = deque(maxlen=RECENT_BATCHES)
         self._imu_time = 0.0
@@ -307,6 +327,16 @@ class LidarReceiver:
     @property
     def enabled(self) -> bool:
         return bool(self.config.get("enabled", True))
+
+    @property
+    def active(self) -> bool:
+        """The Lidar screen's on/off switch: when off the L2 never spins and auto-braking is off."""
+        return bool(self.config.get("active", True))
+
+    def set_active(self, active: bool):
+        self.config["active"] = bool(active)
+        logger.info(f"Lidar switched {'on' if active else 'off'}")
+        self.update_power()
 
     async def start(self):
         if not self.enabled:
@@ -391,6 +421,8 @@ class LidarReceiver:
 
     def _spin_needed(self) -> bool:
         """The lidar is needed while someone watches the Lidar screen or the tracks are enabled."""
+        if not self.active:
+            return False
         if not self.config.get("standby_when_idle", True):
             return True
         if self.subscribers:
@@ -410,7 +442,7 @@ class LidarReceiver:
         if needed:
             self._last_needed = now
         grace = float(self.config.get("idle_grace_s", 15.0))
-        want = needed or (self._last_needed > 0 and now - self._last_needed < grace)
+        want = needed or (self.active and self._last_needed > 0 and now - self._last_needed < grace)
         points_flowing = now - self._last_point_time < 2.0
         changed = want != self._spin_wanted
         stuck = now - self._last_command > 5.0 and want != points_flowing
@@ -433,6 +465,63 @@ class LidarReceiver:
         while True:
             self.update_power()
             await asyncio.sleep(1.0)
+
+    # ---------- auto-brake ----------
+
+    def _update_clearance(self, pts: np.ndarray):
+        """Free distance ahead of WALL-E's front edge along a corridor as wide as the tracks plus a margin.
+        The min_points-th nearest return counts, so a few stray points don't stop him."""
+        cfg = self.config["brake"]
+        front = float(self._box_max[1])
+        half = float(cfg["half_width_m"]) + float(cfg["margin_m"])
+        sel = pts[(np.abs(pts[:, 0]) <= half) & (pts[:, 1] > front)
+                  & (pts[:, 1] < front + float(cfg["lookahead_m"])) & (pts[:, 2] <= float(cfg["max_z_m"]))]
+        need = max(1, int(cfg["min_points"]))
+        if len(sel) < need:
+            self.clearance_m = None
+        else:
+            self.clearance_m = float(np.partition(sel[:, 1], need - 1)[need - 1] - front)
+        self._clearance_time = time.monotonic()
+
+    def allowed_speed_fraction(self) -> Optional[float]:
+        """Fastest forward speed, as a fraction of top speed, that can still stop before the obstacle ahead.
+        None when there's no limit: lidar off, braking disabled, no fresh data, or a clear path."""
+        cfg = self.config["brake"]
+        if not (self.enabled and self.active and cfg.get("enabled", True)):
+            return None
+        if time.monotonic() - self._clearance_time > float(cfg["max_age_s"]) or self.clearance_m is None:
+            return None
+        room = self.clearance_m - float(cfg["buffer_m"])
+        if room <= 0:
+            return 0.0
+        a, tr = float(cfg["decel_mps2"]), float(cfg["reaction_s"])
+        v = a * (-tr + math.sqrt(tr * tr + 2 * room / a))
+        return min(1.0, v / float(cfg["top_speed_mps"]))
+
+    def limit_forward(self, forward: float, speed_factor: float = 1.0) -> float:
+        """Cap a forward drive input (-1..1, before the crowd speed factor) to what can stop in time.
+        Reversing and turning are never limited."""
+        cfg = self.config["brake"]
+        sign = 1.0 if cfg.get("forward_positive", True) else -1.0
+        ahead = forward * sign
+        if ahead <= 0:
+            return forward
+        allowed = self.allowed_speed_fraction()
+        if allowed is None or speed_factor <= 0:
+            return forward
+        cap = allowed / speed_factor
+        if ahead <= cap:
+            return forward
+        now = time.monotonic()
+        if now - self._last_brake_alert >= float(cfg["alert_interval_s"]):
+            self._last_brake_alert = now
+            logger.info(f"Auto-brake: obstacle {self.clearance_m:.2f} m ahead, forward limited to {allowed * 100:.0f}%")
+            for callback in self.brake_callbacks:
+                try:
+                    callback(self.clearance_m, allowed)
+                except Exception as e:
+                    logger.error(f"Lidar brake callback error: {e}")
+        return max(0.0, cap) * sign
 
     # ---------- mount ----------
 
@@ -608,9 +697,11 @@ class LidarReceiver:
             batch, self._pending = self._pending, []
             raw = np.concatenate(batch)
             self._recent.append(raw)
+            robot_pts = self._to_robot(raw)
+            self._update_clearance(robot_pts)
             if not self.subscribers:
                 continue
-            pts = self._thin(self._to_robot(raw))
+            pts = self._thin(robot_pts)
             self._seq += 1
             head = None
             if self.pose_source is not None:
@@ -674,6 +765,8 @@ class LidarReceiver:
     def status(self) -> Dict[str, Any]:
         return {
             "enabled": self.enabled,
+            "active": self.active,
+            "clearance_m": None if self.clearance_m is None else round(self.clearance_m, 2),
             "listening": self.transport is not None,
             "connected": self.is_connected(),
             "lidar_ip": self.source_ip or self.config["lidar_ip"],

@@ -221,6 +221,7 @@ class WALLEBackend:
         drive_state = self.controller_input_processor.set_drive_limit(
             crowd_mode=True, crowd_speed_percent=crowd_speed)
         logger.info(f"Crowd mode ON at {drive_state['crowd_speed_percent']}% of full track speed")
+        self.controller_input_processor.drive_guard = self.lidar.limit_forward
 
         # WebSocket message handler
         self.websocket_handler = WebSocketMessageHandler(
