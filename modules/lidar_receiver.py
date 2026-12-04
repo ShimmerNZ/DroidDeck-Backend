@@ -81,6 +81,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "body_box_m": {"min": [-0.45, -0.45, -0.05], "max": [0.45, 0.45, 1.4]},
     "range_m": [0.1, 15.0],
+    "floor_cut_m": 0.06,
     "voxel_m": 0.05,
     "stream_hz": 10,
     "compress": True,
@@ -587,7 +588,8 @@ class LidarReceiver:
         lo, hi = self.config["range_m"]
         d = np.linalg.norm(pts, axis=1)
         inside = np.all((p >= self._box_min) & (p <= self._box_max), axis=1)
-        return p[(d >= lo) & (d <= hi) & ~inside]
+        floor = p[:, 2] < float(self.config.get("floor_cut_m", 0.06))
+        return p[(d >= lo) & (d <= hi) & ~inside & ~floor]
 
     def _thin(self, pts: np.ndarray) -> np.ndarray:
         voxel = float(self.config.get("voxel_m", 0.05))
