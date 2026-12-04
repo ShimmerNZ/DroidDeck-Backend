@@ -24,7 +24,7 @@ LOG_GROUPS: Dict[str, List[str]] = {
         "modules.scene_engine", "modules.audio_controller", "modules.audio_utils",
         "modules.bottango_watcher", "modules.bottango_live_driver", "bottango_converter",
     ],
-    "attention": ["modules.attention_controller"],
+    "attention": ["modules.attention_controller", "modules.head_motion"],
     "network": ["modules.websocket_handler", "web.webapp"],
 }
 

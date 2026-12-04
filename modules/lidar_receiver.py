@@ -22,7 +22,8 @@ import struct
 import time
 import zlib
 from pathlib import Path
-from typing import Any, Dict, Optional, Set
+from collections import deque
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 
@@ -35,6 +36,8 @@ TAIL = b"\x00\xff"
 HEADER_SIZE = 12
 TAIL_SIZE = 12
 POINT_PACKET_TYPE = 102
+USER_CMD_PACKET_TYPE = 100
+USER_CMD_STANDBY = 2          # value 0 starts the motor, 1 puts the lidar in standby
 IMU_PACKET_TYPE = 104
 POINTS_PER_PACKET = 300
 
@@ -47,9 +50,21 @@ OFF_RANGES = 132
 OFF_INTENSITIES = OFF_RANGES + 2 * POINTS_PER_PACKET
 POINT_PACKET_MIN = OFF_INTENSITIES + POINTS_PER_PACKET + TAIL_SIZE
 
-FRAME_MAGIC = b"LDR1"
-FRAME_HEADER = struct.Struct("<4sIdIH2x")   # magic, seq, stamp, point count, flags
+# Offsets inside an IMU packet (header included), matching LidarImuDataPacket:
+# DataInfo (16 bytes), quaternion[4], angular_velocity[3], linear_acceleration[3]
+OFF_IMU_QUAT = 28
+OFF_IMU_GYRO = 44
+OFF_IMU_ACCEL = 56
+IMU_PACKET_MIN = OFF_IMU_ACCEL + 12 + TAIL_SIZE
+GRAVITY_MS2 = 9.80665
+
+FRAME_MAGIC = b"LDR2"
+# magic, seq, stamp, point count, flags, reserved, body yaw (rad), head pan (deg), head tilt (-1..1)
+FRAME_HEADER = struct.Struct("<4sIdIHHfff")
 FLAG_ZLIB = 1
+FLAG_YAW = 2
+FLAG_HEAD = 4
+RECENT_BATCHES = 10
 RECEIVE_BUFFER_BYTES = 4 * 1024 * 1024
 
 DEFAULT_CONFIG: Dict[str, Any] = {
@@ -69,6 +84,33 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "stream_hz": 10,
     "compress": True,
     "raw_capture_packets": 0,
+    "standby_when_idle": True,
+    "idle_grace_s": 15.0,
+    "imu": {
+        "enabled": True,
+        "gyro_units": "rad_s",
+        "yaw_deadband_dps": 1.5,
+        "bias_time_s": 5.0,
+        "tilt_warn_deg": 12.0,
+        "tilt_failsafe_deg": 20.0,
+        "tilt_hold_s": 0.5,
+        "bump_g": 0.6,
+        "bump_cooldown_s": 1.0,
+    },
+    "head_lag": {
+        "enabled": True,
+        "hold_gaze": True,
+        "max_offset_deg": 35.0,
+        "catch_up_delay_s": 0.25,
+        "catch_up_time_s": 0.6,
+        "invert": False,
+    },
+    "level": {
+        "min_floor_points": 400,
+        "max_correction_deg": 10.0,
+        "max_rms_m": 0.03,
+        "max_body_tilt_deg": 3.0,
+    },
 }
 
 
@@ -121,15 +163,74 @@ def parse_point_packet(data: bytes) -> Optional[np.ndarray]:
     return np.stack([ct * a - st * b, st * a + ct * b, c + a_axis], axis=1).astype(np.float32)
 
 
-def encode_frame(points: np.ndarray, seq: int, compress: bool = True) -> bytes:
-    """Binary frame: header + int16 millimetre xyz, zlib compressed when asked."""
+def encode_frame(points: np.ndarray, seq: int, compress: bool = True, yaw: Optional[float] = None,
+                 head: Optional[Tuple[float, float]] = None) -> bytes:
+    """Binary frame: header + int16 millimetre xyz, zlib compressed when asked.
+    The header also carries the body's integrated yaw and the head pose when known."""
     mm = np.clip(np.round(points * 1000.0), -32767, 32767).astype("<i2")
     payload = mm.tobytes()
     flags = 0
     if compress:
         payload = zlib.compress(payload, 1)
         flags |= FLAG_ZLIB
-    return FRAME_HEADER.pack(FRAME_MAGIC, seq & 0xFFFFFFFF, time.time(), len(points), flags) + payload
+    if yaw is not None:
+        flags |= FLAG_YAW
+    if head is not None:
+        flags |= FLAG_HEAD
+    pan, tilt = head if head is not None else (0.0, 0.0)
+    return FRAME_HEADER.pack(FRAME_MAGIC, seq & 0xFFFFFFFF, time.time(), len(points), flags, 0,
+                             float(yaw or 0.0), float(pan), float(tilt)) + payload
+
+
+def standby_packet(standby: bool) -> bytes:
+    """User control packet that stops (standby) or starts the L2's rotation, as the SDK builds it:
+    header, command type and value, then a CRC over the 8 command bytes and the 0x00 0xFF tail."""
+    data = struct.pack("<II", USER_CMD_STANDBY, 1 if standby else 0)
+    header = HEADER + struct.pack("<II", USER_CMD_PACKET_TYPE, HEADER_SIZE + len(data) + TAIL_SIZE)
+    return header + data + struct.pack("<II", zlib.crc32(data) & 0xFFFFFFFF, 0) + b"\x00\x00" + TAIL
+
+
+def rotation_to_euler(r: np.ndarray) -> Tuple[float, float, float]:
+    """(roll, pitch, yaw) in degrees for a matrix built as Rz(yaw) @ Ry(pitch) @ Rx(roll)."""
+    pitch = math.asin(max(-1.0, min(1.0, -float(r[2, 0]))))
+    roll = math.atan2(float(r[2, 1]), float(r[2, 2]))
+    yaw = math.atan2(float(r[1, 0]), float(r[0, 0]))
+    return math.degrees(roll), math.degrees(pitch), math.degrees(yaw)
+
+
+def _align(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Smallest rotation taking unit vector a onto unit vector b."""
+    v = np.cross(a, b)
+    c = float(np.dot(a, b))
+    if np.linalg.norm(v) < 1e-9:
+        return np.eye(3)
+    vx = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+    return np.eye(3) + vx + vx @ vx / (1.0 + c)
+
+
+def fit_floor(points: np.ndarray, min_points: int) -> Optional[Dict[str, Any]]:
+    """Fit z = a*x + b*y + c to floor returns in front of the robot, rejecting outliers.
+    Returns the plane normal (pointing up), height at the origin, RMS residual and inlier count."""
+    if points is None or len(points) == 0:
+        return None
+    d = np.hypot(points[:, 0], points[:, 1])
+    sel = points[(np.abs(points[:, 2]) < 0.35) & (d > 0.6) & (d < 4.0) & (points[:, 1] > 0.0)]
+    for tolerance in (0.10, 0.05, 0.03):
+        if len(sel) < min_points:
+            return None
+        a_mat = np.column_stack([sel[:, 0], sel[:, 1], np.ones(len(sel))])
+        coef, *_ = np.linalg.lstsq(a_mat, sel[:, 2], rcond=None)
+        resid = sel[:, 2] - a_mat @ coef
+        sel = sel[np.abs(resid) < tolerance]
+    if len(sel) < min_points:
+        return None
+    a_mat = np.column_stack([sel[:, 0], sel[:, 1], np.ones(len(sel))])
+    coef, *_ = np.linalg.lstsq(a_mat, sel[:, 2], rcond=None)
+    resid = sel[:, 2] - a_mat @ coef
+    normal = np.array([-coef[0], -coef[1], 1.0])
+    normal /= np.linalg.norm(normal)
+    return {"normal": normal, "height": float(coef[2]), "rms": float(np.sqrt(np.mean(resid ** 2))),
+            "points": int(len(sel))}
 
 
 class _LidarProtocol(asyncio.DatagramProtocol):
@@ -150,8 +251,7 @@ class LidarReceiver:
         section = (hardware_config or {}).get("hardware", {}).get("lidar", {})
         self.config = _merge(DEFAULT_CONFIG, section)
         mount = self.config["mount"]
-        self._rot = _rotation(*mount["rotation_deg"]).astype(np.float32)
-        self._pos = np.array(mount["position_m"], dtype=np.float32)
+        self.set_mount(mount["position_m"], mount["rotation_deg"])
         box = self.config["body_box_m"]
         self._box_min = np.array(box["min"], dtype=np.float32)
         self._box_max = np.array(box["max"], dtype=np.float32)
@@ -167,6 +267,30 @@ class LidarReceiver:
         self.last_packet_time = 0.0
         self.last_error: Optional[str] = None
         self.imu_quaternion = None
+        self.pose_source: Optional[Callable[[], Optional[Tuple[float, float]]]] = None
+        self.tilt_callbacks: List[Callable[[str, float], None]] = []
+        self.bump_callbacks: List[Callable[[float], None]] = []
+        self._recent: deque = deque(maxlen=RECENT_BATCHES)
+        self._imu_time = 0.0
+        self._imu_count = 0
+        self._imu_rate = 0.0
+        self._gyro_scale = 1.0 if self.config["imu"].get("gyro_units", "rad_s") == "rad_s" else math.pi / 180.0
+        self._gyro_bias = np.zeros(3)
+        self._gravity = None
+        self.yaw_rate = 0.0
+        self.yaw = 0.0
+        self.tilt_deg = 0.0
+        self.accel_g = 0.0
+        self._tilt_level = "ok"
+        self._tilt_since = 0.0
+        self._last_bump = 0.0
+        self.last_level: Optional[Dict[str, Any]] = None
+        self.motion_enabled: Optional[Callable[[], bool]] = None
+        self._last_point_time = 0.0
+        self._spin_wanted: Optional[bool] = None
+        self._last_needed = 0.0
+        self._last_command = 0.0
+        self._power_task: Optional[asyncio.Task] = None
         self._counts = {"packets": 0, "points": 0, "bad": 0, "crc": 0, "frames": 0, "dropped": 0, "bytes": 0}
         self._rates = {"packets_per_s": 0.0, "points_per_s": 0.0, "frames_per_s": 0.0, "kbytes_per_s": 0.0}
         self._rate_mark = time.monotonic()
@@ -200,12 +324,16 @@ class LidarReceiver:
             self._capture_path.write_bytes(b"")
             logger.info(f"Lidar raw capture: saving the first {self._capture_left} packets to {self._capture_path}")
         self._frame_task = spawn(self._frame_loop(), name="lidar_frames")
+        self._power_task = spawn(self._power_loop(), name="lidar_power")
         logger.info(f"Lidar receiver listening on {bind[0]}:{bind[1]} for L2 at {self.config['lidar_ip']}")
 
     async def stop(self):
         if self._frame_task:
             self._frame_task.cancel()
             self._frame_task = None
+        if self._power_task:
+            self._power_task.cancel()
+            self._power_task = None
         if self.transport:
             self.transport.close()
             self.transport = None
@@ -224,7 +352,9 @@ class LidarReceiver:
             return
         packet = data[:packet_size]
         (crc,) = struct.unpack_from("<I", packet, packet_size - TAIL_SIZE)
-        if zlib.crc32(packet[:packet_size - TAIL_SIZE]) & 0xFFFFFFFF != crc:
+        body = packet[HEADER_SIZE:packet_size - TAIL_SIZE]
+        if (zlib.crc32(body) & 0xFFFFFFFF != crc
+                and zlib.crc32(packet[:packet_size - TAIL_SIZE]) & 0xFFFFFFFF != crc):
             self._counts["crc"] += 1
             if not self._crc_warned:
                 self._crc_warned = True
@@ -239,12 +369,184 @@ class LidarReceiver:
                 f.write(struct.pack("<I", len(packet)) + packet)
 
         if packet_type == POINT_PACKET_TYPE:
+            self._last_point_time = self.last_packet_time
             pts = parse_point_packet(packet)
             if pts is not None and len(pts):
                 self._pending.append(pts)
                 self._counts["points"] += len(pts)
-        elif packet_type == IMU_PACKET_TYPE and packet_size >= 44 + TAIL_SIZE:
-            self.imu_quaternion = struct.unpack_from("<4f", packet, 28)
+        elif packet_type == IMU_PACKET_TYPE and packet_size >= IMU_PACKET_MIN:
+            self.imu_quaternion = struct.unpack_from("<4f", packet, OFF_IMU_QUAT)
+            gyro = np.array(struct.unpack_from("<3f", packet, OFF_IMU_GYRO), dtype=np.float64)
+            accel = np.array(struct.unpack_from("<3f", packet, OFF_IMU_ACCEL), dtype=np.float64)
+            self.handle_imu(gyro, accel, time.monotonic())
+
+    # ---------- motor ----------
+
+    def _spin_needed(self) -> bool:
+        """The lidar is needed while someone watches the Lidar screen or the tracks are enabled."""
+        if not self.config.get("standby_when_idle", True):
+            return True
+        if self.subscribers:
+            return True
+        try:
+            return bool(self.motion_enabled and self.motion_enabled())
+        except Exception:
+            return True
+
+    def update_power(self):
+        """Start or stop the rotation to match what's needed, and re-send if the lidar didn't follow.
+        Rotation keeps going for idle_grace_s after the last need so quick toggles don't cycle the motor."""
+        if self.transport is None:
+            return
+        now = time.monotonic()
+        needed = self._spin_needed()
+        if needed:
+            self._last_needed = now
+        grace = float(self.config.get("idle_grace_s", 15.0))
+        want = needed or (self._last_needed > 0 and now - self._last_needed < grace)
+        points_flowing = now - self._last_point_time < 2.0
+        changed = want != self._spin_wanted
+        stuck = now - self._last_command > 5.0 and want != points_flowing
+        if not (changed or stuck):
+            return
+        self._spin_wanted = want
+        self._last_command = now
+        addr = (self.source_ip or self.config["lidar_ip"], int(self.config["lidar_port"]))
+        try:
+            self.transport.sendto(standby_packet(not want), addr)
+        except OSError as e:
+            logger.warning(f"Lidar {'start' if want else 'standby'} command failed: {e}")
+            return
+        if changed:
+            logger.info(f"Lidar {'starting rotation' if want else 'going to standby'} ({addr[0]}:{addr[1]})")
+        else:
+            logger.debug(f"Lidar {'start' if want else 'standby'} command re-sent")
+
+    async def _power_loop(self):
+        while True:
+            self.update_power()
+            await asyncio.sleep(1.0)
+
+    # ---------- mount ----------
+
+    def set_mount(self, position_m, rotation_deg):
+        """Apply a sensor mounting position (metres) and rotation (roll, pitch, yaw degrees)."""
+        self.config["mount"] = {"position_m": [float(v) for v in position_m],
+                                "rotation_deg": [float(v) for v in rotation_deg]}
+        self._rot = _rotation(*self.config["mount"]["rotation_deg"]).astype(np.float32)
+        self._pos = np.array(self.config["mount"]["position_m"], dtype=np.float32)
+
+    def level_floor(self) -> Dict[str, Any]:
+        """Work out the mount tilt and height from the floor in front of the robot.
+        Returns the corrected mount, or an error, without applying or saving it."""
+        lv = self.config["level"]
+        if not self._recent:
+            return {"ok": False, "error": "No lidar data yet"}
+        if self.imu_fresh() and self._gravity is not None and self.tilt_deg > lv["max_body_tilt_deg"]:
+            return {"ok": False, "error": f"WALL-E is tilted {self.tilt_deg:.1f} deg; level on flat floor"}
+        sensor_pts = np.concatenate(list(self._recent)).astype(np.float64)
+        rot = self._rot.astype(np.float64)
+        pos = self._pos.astype(np.float64)
+        robot_pts = sensor_pts @ rot.T + pos
+        fit = fit_floor(robot_pts, int(lv["min_floor_points"]))
+        if fit is None:
+            return {"ok": False, "error": "Not enough clear floor in front of WALL-E"}
+        if fit["rms"] > lv["max_rms_m"]:
+            return {"ok": False, "error": f"Floor isn't flat enough (spread {fit['rms'] * 100:.1f} cm)"}
+        correction = _align(fit["normal"], np.array([0.0, 0.0, 1.0]))
+        angle = math.degrees(math.acos(max(-1.0, min(1.0, float(fit["normal"][2])))))
+        if angle > lv["max_correction_deg"]:
+            return {"ok": False, "error": f"Correction of {angle:.1f} deg is too large; check the mount"}
+        new_rot = correction @ rot
+        moved = correction @ pos
+        floor_z = float(np.median((robot_pts @ correction.T)[:, 2][np.abs(robot_pts[:, 2] - fit["height"]) < 0.05]))
+        new_pos = [float(pos[0]), float(pos[1]), float(moved[2] - floor_z)]
+        roll, pitch, yaw = rotation_to_euler(new_rot)
+        return {"ok": True, "position_m": [round(v, 4) for v in new_pos],
+                "rotation_deg": [round(roll, 3), round(pitch, 3), round(yaw, 3)],
+                "corrected_deg": round(angle, 2), "height_m": round(new_pos[2], 3),
+                "floor_points": fit["points"], "rms_cm": round(fit["rms"] * 100, 2)}
+
+    # ---------- imu ----------
+
+    def imu_fresh(self) -> bool:
+        return bool(self.config["imu"].get("enabled", True)) and time.monotonic() - self._imu_time < 0.5
+
+    def handle_imu(self, gyro_sensor: np.ndarray, accel_sensor: np.ndarray, now: float):
+        """Turn rate, integrated yaw, tilt from gravity, and bump detection, in the robot frame."""
+        cfg = self.config["imu"]
+        dt = min(0.1, now - self._imu_time) if self._imu_time else 0.0
+        self._imu_time = now
+        self._imu_count += 1
+        rot = self._rot.astype(np.float64)
+        gyro = rot @ (gyro_sensor * self._gyro_scale)
+        accel = rot @ accel_sensor
+        norm = float(np.linalg.norm(accel))
+        if norm > 3.0:
+            accel = accel / GRAVITY_MS2
+            norm /= GRAVITY_MS2
+        self.accel_g = norm
+
+        if self._gravity is None:
+            self._gravity = accel.copy()
+        if dt > 0:
+            k = min(1.0, dt / 0.2)
+            high = accel - self._gravity
+            self._gravity += (accel - self._gravity) * k
+            still = abs(norm - 1.0) < 0.05 and float(np.linalg.norm(gyro - self._gyro_bias)) < math.radians(3.0)
+            if still:
+                self._gyro_bias += (gyro - self._gyro_bias) * min(1.0, dt / max(0.1, cfg["bias_time_s"]))
+            rate = float(gyro[2] - self._gyro_bias[2])
+            if abs(math.degrees(rate)) < cfg["yaw_deadband_dps"]:
+                rate = 0.0
+            self.yaw_rate = rate
+            self.yaw = (self.yaw + rate * dt + math.pi) % (2 * math.pi) - math.pi
+            self._check_bump(float(np.linalg.norm(high)), now)
+
+        g = self._gravity / max(1e-6, float(np.linalg.norm(self._gravity)))
+        self.tilt_deg = math.degrees(math.acos(max(-1.0, min(1.0, float(g[2])))))
+        self._check_tilt(now)
+
+    def _check_tilt(self, now: float):
+        cfg = self.config["imu"]
+        if self.tilt_deg >= cfg["tilt_failsafe_deg"]:
+            level = "failsafe"
+        elif self.tilt_deg >= cfg["tilt_warn_deg"]:
+            level = "warn"
+        else:
+            level = "ok"
+        if level == "ok":
+            self._tilt_since = 0.0
+            if self._tilt_level != "ok":
+                self._tilt_level = "ok"
+                logger.info(f"Lidar IMU: body level again ({self.tilt_deg:.1f} deg)")
+                self._notify_tilt("ok")
+            return
+        if not self._tilt_since:
+            self._tilt_since = now
+        if level != self._tilt_level and now - self._tilt_since >= cfg["tilt_hold_s"]:
+            self._tilt_level = level
+            logger.warning(f"Lidar IMU: body tilted {self.tilt_deg:.1f} deg ({level})")
+            self._notify_tilt(level)
+
+    def _notify_tilt(self, level: str):
+        for callback in self.tilt_callbacks:
+            try:
+                callback(level, self.tilt_deg)
+            except Exception as e:
+                logger.error(f"Lidar tilt callback error: {e}")
+
+    def _check_bump(self, jolt_g: float, now: float):
+        cfg = self.config["imu"]
+        if jolt_g < cfg["bump_g"] or now - self._last_bump < cfg["bump_cooldown_s"]:
+            return
+        self._last_bump = now
+        logger.info(f"Lidar IMU: bump of {jolt_g:.2f} g")
+        for callback in self.bump_callbacks:
+            try:
+                callback(jolt_g)
+            except Exception as e:
+                logger.error(f"Lidar bump callback error: {e}")
 
     # ---------- frames ----------
 
@@ -270,11 +572,20 @@ class LidarReceiver:
             if not self._pending:
                 continue
             batch, self._pending = self._pending, []
+            raw = np.concatenate(batch)
+            self._recent.append(raw)
             if not self.subscribers:
                 continue
-            pts = self._thin(self._to_robot(np.concatenate(batch)))
+            pts = self._thin(self._to_robot(raw))
             self._seq += 1
-            frame = encode_frame(pts, self._seq, bool(self.config.get("compress", True)))
+            head = None
+            if self.pose_source is not None:
+                try:
+                    head = self.pose_source()
+                except Exception:
+                    head = None
+            frame = encode_frame(pts, self._seq, bool(self.config.get("compress", True)),
+                                 yaw=self.yaw if self.imu_fresh() else None, head=head)
             self._counts["frames"] += 1
             for ws in list(self.subscribers):
                 task = self._in_flight.get(ws)
@@ -296,6 +607,8 @@ class LidarReceiver:
         if span < 1.0:
             return
         c = self._counts
+        self._imu_rate = self._imu_count / span
+        self._imu_count = 0
         self._rates = {
             "packets_per_s": c["packets"] / span,
             "points_per_s": c["points"] / span,
@@ -313,6 +626,7 @@ class LidarReceiver:
     def subscribe(self, ws):
         self.subscribers.add(ws)
         logger.info(f"Lidar stream started for a client ({len(self.subscribers)} watching)")
+        self.update_power()
 
     def unsubscribe(self, ws):
         if ws in self.subscribers:
@@ -335,5 +649,17 @@ class LidarReceiver:
             "kbytes_per_s": round(self._rates["kbytes_per_s"], 1),
             "crc_errors": self._counts["crc"],
             "watching": len(self.subscribers),
+            "spinning": time.monotonic() - self._last_point_time < 2.0,
+            "standby": self._spin_wanted is False,
             "error": self.last_error,
+            "mount": self.config["mount"],
+            "imu": {
+                "connected": self.imu_fresh(),
+                "rate_hz": round(self._imu_rate, 1),
+                "tilt_deg": round(self.tilt_deg, 1),
+                "tilt_level": self._tilt_level,
+                "yaw_rate_dps": round(math.degrees(self.yaw_rate), 1),
+                "accel_g": round(self.accel_g, 3),
+            },
+            "last_level": self.last_level,
         }

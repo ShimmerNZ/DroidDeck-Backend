@@ -755,6 +755,13 @@ class MotionMixerGazeOutput(GazeOutput, _HeadOnlyGaze):
     def remaining_travel_time(self) -> float:
         return self._remaining_travel_time()
 
+    def shift_pan(self, delta: float) -> None:
+        """Turn the look direction by delta (normalised pan) at once, target and commanded
+        position together, so the gaze stays on its target while the body turns underneath."""
+        self._pan = max(-1.0, min(1.0, self._pan + delta))
+        self._applied_pan = max(-1.0, min(1.0, self._applied_pan + delta))
+        self._layer.set_channel(self._pan_channel, self._pulse_for(self._pan_channel, self._applied_pan))
+
 
 def _ascii(text: str) -> str:
     return str(text).encode("ascii", "replace").decode("ascii")
@@ -877,6 +884,15 @@ class AttentionController:
             self._event(f"gesture: looking at person {person.id}")
             self._start_focus(person, now, ())
         return min(self.output.remaining_travel_time(), self.config.gesture_look_max_wait)
+
+    def holding_gaze(self) -> bool:
+        """True while looking at someone, when a body turn should not drag the gaze off them."""
+        return self._enabled and self.state is AttentionState.FOCUS and self._focus_id is not None
+
+    def shift_gaze(self, delta: float) -> None:
+        shift = getattr(self.output, "shift_pan", None)
+        if shift is not None:
+            shift(delta)
 
     def get_status(self) -> Dict[str, Any]:
         return {

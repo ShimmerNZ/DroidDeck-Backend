@@ -17,7 +17,8 @@ from modules.attention_controller import AttentionController, MotionMixerGazeOut
 from modules.config_store import ConfigStore
 from modules.log_levels import LOG_GROUPS, apply_log_levels
 from modules.pi_status import PiStatusMonitor
-from modules.file_utils import save_json_atomic
+from modules.file_utils import save_json_atomic, load_json_safe
+from modules.head_motion import HeadLag, HEAD_PAN_RANGE_DEG
 from modules.battery_profile import build_profile, chemistry_table, normalise_config, public_profile
 from modules.task_utils import spawn
 
@@ -63,6 +64,19 @@ class WebSocketMessageHandler:
             logger.info("[ATTN] wired to motion mixer - head tracking and reactions are live")
         else:
             logger.warning("[ATTN] motion mixer not available - attention controller stays dry-run")
+
+        self._motion_mixer = motion_mixer
+        self.head_lag = None
+        lidar = getattr(backend_ref, "lidar", None)
+        if lidar is not None:
+            lidar.pose_source = self._head_pose
+            lidar.motion_enabled = lambda: not getattr(self.backend, "failsafe_active", True)
+            lidar.tilt_callbacks.append(self._on_lidar_tilt)
+            lidar.bump_callbacks.append(self._on_lidar_bump)
+            if motion_mixer is not None:
+                self.head_lag = HeadLag(motion_mixer, lidar, lidar.config["head_lag"],
+                                        holding_gaze=self.attention.holding_gaze,
+                                        shift_gaze=self.attention.shift_gaze)
         # Message type routing table
         self.handlers = {
             # Servo control
@@ -146,6 +160,7 @@ class WebSocketMessageHandler:
             # Lidar
             "lidar_stream": self._handle_lidar_stream,
             "get_lidar_status": self._handle_get_lidar_status,
+            "lidar_level_floor": self._handle_lidar_level_floor,
 
             # Remote update
             "server_update": self._handle_server_update,
@@ -1809,10 +1824,95 @@ class WebSocketMessageHandler:
             lidar.subscribe(websocket)
         else:
             lidar.unsubscribe(websocket)
-        await self._send_websocket_message(websocket, {"type": "lidar_status", **lidar.status()})
+        await self._send_websocket_message(websocket, {"type": "lidar_status", **self._lidar_status()})
 
     async def _handle_get_lidar_status(self, websocket, data: Dict[str, Any]):
-        await self._send_websocket_message(websocket, {"type": "lidar_status", **self.backend.lidar.status()})
+        await self._send_websocket_message(websocket, {"type": "lidar_status", **self._lidar_status()})
+
+    def _lidar_status(self) -> Dict[str, Any]:
+        status = self.backend.lidar.status()
+        if self.head_lag is not None:
+            status["head_lag"] = self.head_lag.status()
+        return status
+
+    def _head_pose(self):
+        """Commanded head pan in degrees (right positive) and tilt (-1..1), from the mixer output."""
+        mixer = self._motion_mixer
+        if mixer is None:
+            return None
+        values = []
+        for channel in ("m1_ch1", "m1_ch0"):
+            state = mixer.constraints.states.get(channel)
+            c = mixer.constraints.get_constraints(channel)
+            if state is None:
+                values.append(0.0)
+                continue
+            pulse = state.last_output
+            if pulse >= c.home_position:
+                span = c.max_position - c.home_position
+            else:
+                span = c.home_position - c.min_position
+            values.append(max(-1.0, min(1.0, (pulse - c.home_position) / span)) if span > 0 else 0.0)
+        return values[0] * HEAD_PAN_RANGE_DEG, values[1]
+
+    def _on_lidar_tilt(self, level: str, tilt_deg: float):
+        """Warn the frontends when the body tilts, and stop all motion past the failsafe angle."""
+        spawn(self.backend.broadcast_message({"type": "lidar_alert", "kind": "tilt", "level": level,
+                                              "tilt_deg": round(tilt_deg, 1), "timestamp": time.time()}))
+        if level == "failsafe" and not getattr(self.backend, "failsafe_active", True):
+            logger.warning(f"Body tilted {tilt_deg:.1f} deg - entering failsafe")
+            spawn(self._tilt_failsafe())
+
+    async def _tilt_failsafe(self):
+        if hasattr(self.backend, "set_failsafe_mode"):
+            await self.backend.set_failsafe_mode(True)
+        await self.backend.broadcast_message({"type": "failsafe_state", "failsafe_active": True})
+
+    def _on_lidar_bump(self, jolt_g: float):
+        spawn(self.backend.broadcast_message({"type": "lidar_alert", "kind": "bump", "level": "info",
+                                              "jolt_g": round(jolt_g, 2), "timestamp": time.time()}))
+
+    async def _handle_lidar_level_floor(self, websocket, data: Dict[str, Any]):
+        """Measure the mount tilt and height from the floor, then save and apply them."""
+        lidar = self.backend.lidar
+        result = lidar.level_floor()
+        if result.get("ok"):
+            saved = self._save_lidar_mount(result["position_m"], result["rotation_deg"])
+            if saved:
+                lidar.set_mount(result["position_m"], result["rotation_deg"])
+                self.backend.config.setdefault("hardware", {}).setdefault("lidar", {})["mount"] = dict(lidar.config["mount"])
+                logger.info(f"Lidar levelled: corrected {result['corrected_deg']} deg, "
+                            f"height {result['height_m']} m, rotation {result['rotation_deg']}")
+            else:
+                result = {"ok": False, "error": "Couldn't save hardware_config.json"}
+        else:
+            logger.warning(f"Lidar levelling refused: {result.get('error')}")
+        lidar.last_level = result
+        await self._send_websocket_message(websocket, {"type": "lidar_level_result", **result})
+        await self._send_websocket_message(websocket, {"type": "lidar_status", **self._lidar_status()})
+
+    @staticmethod
+    def _save_lidar_mount(position_m, rotation_deg) -> bool:
+        """Write the lidar mount into hardware_config.json, keeping every other value."""
+        from pathlib import Path
+        path = Path("configs/hardware_config.json")
+        try:
+            file_config = load_json_safe(path, default=None)
+            if not isinstance(file_config, dict) or not isinstance(file_config.get("hardware"), dict):
+                logger.error("hardware_config.json could not be read - lidar mount not saved")
+                return False
+            lidar_cfg = file_config["hardware"].get("lidar")
+            if not isinstance(lidar_cfg, dict):
+                lidar_cfg = {}
+            mount = lidar_cfg.get("mount") if isinstance(lidar_cfg.get("mount"), dict) else {}
+            mount["position_m"] = list(position_m)
+            mount["rotation_deg"] = list(rotation_deg)
+            lidar_cfg["mount"] = mount
+            file_config["hardware"]["lidar"] = lidar_cfg
+            return bool(save_json_atomic(path, file_config))
+        except Exception as e:
+            logger.error(f"Failed to save lidar mount: {e}")
+            return False
 
     async def _send_websocket_message(self, websocket, message: dict):
         """Send message to specific websocket client with error handling"""
