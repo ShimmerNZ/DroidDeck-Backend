@@ -24,6 +24,9 @@ from modules.task_utils import spawn
 
 logger = logging.getLogger(__name__)
 
+# A track counts as stopped while its output is within this fraction of its range from home
+TRACK_STILL_FRACTION = 0.05
+
 class WebSocketMessageHandler:
     """
     Centralized WebSocket message handler for WALL-E system.
@@ -70,6 +73,7 @@ class WebSocketMessageHandler:
         lidar = getattr(backend_ref, "lidar", None)
         if lidar is not None:
             lidar.pose_source = self._head_pose
+            lidar.driving_source = self._tracks_driving
             lidar.motion_enabled = lambda: not getattr(self.backend, "failsafe_active", True)
             lidar.tilt_callbacks.append(self._on_lidar_tilt)
             lidar.bump_callbacks.append(self._on_lidar_bump)
@@ -1854,6 +1858,26 @@ class WebSocketMessageHandler:
                 span = c.home_position - c.min_position
             values.append(max(-1.0, min(1.0, (pulse - c.home_position) / span)) if span > 0 else 0.0)
         return values[0] * HEAD_PAN_RANGE_DEG, values[1]
+
+    def _tracks_driving(self) -> Optional[bool]:
+        """Whether either track is being commanded away from stop, from the mixer output.
+        None when the mixer or track channels aren't known."""
+        if getattr(self.backend, "failsafe_active", True):
+            return False
+        mixer = self._motion_mixer
+        channels = getattr(self.backend, "track_channels", None)
+        if mixer is None or not channels:
+            return None
+        for channel in channels:
+            state = mixer.constraints.states.get(channel)
+            if state is None:
+                continue
+            c = mixer.constraints.get_constraints(channel)
+            pulse = state.last_output
+            span = (c.max_position - c.home_position) if pulse >= c.home_position else (c.home_position - c.min_position)
+            if span > 0 and abs(pulse - c.home_position) / span > TRACK_STILL_FRACTION:
+                return True
+        return False
 
     def _on_lidar_tilt(self, level: str, tilt_deg: float):
         """Warn the frontends when the body tilts, and stop all motion past the failsafe angle."""

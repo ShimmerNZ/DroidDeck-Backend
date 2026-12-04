@@ -64,6 +64,7 @@ FRAME_HEADER = struct.Struct("<4sIdIHHfff")
 FLAG_ZLIB = 1
 FLAG_YAW = 2
 FLAG_HEAD = 4
+FLAG_PARKED = 8
 RECENT_BATCHES = 10
 RECEIVE_BUFFER_BYTES = 4 * 1024 * 1024
 
@@ -164,9 +165,10 @@ def parse_point_packet(data: bytes) -> Optional[np.ndarray]:
 
 
 def encode_frame(points: np.ndarray, seq: int, compress: bool = True, yaw: Optional[float] = None,
-                 head: Optional[Tuple[float, float]] = None) -> bytes:
+                 head: Optional[Tuple[float, float]] = None, parked: bool = False) -> bytes:
     """Binary frame: header + int16 millimetre xyz, zlib compressed when asked.
-    The header also carries the body's integrated yaw and the head pose when known."""
+    The header also carries the body's integrated yaw and the head pose when known, and a flag
+    while WALL-E is known to be standing still."""
     mm = np.clip(np.round(points * 1000.0), -32767, 32767).astype("<i2")
     payload = mm.tobytes()
     flags = 0
@@ -177,6 +179,8 @@ def encode_frame(points: np.ndarray, seq: int, compress: bool = True, yaw: Optio
         flags |= FLAG_YAW
     if head is not None:
         flags |= FLAG_HEAD
+    if parked:
+        flags |= FLAG_PARKED
     pan, tilt = head if head is not None else (0.0, 0.0)
     return FRAME_HEADER.pack(FRAME_MAGIC, seq & 0xFFFFFFFF, time.time(), len(points), flags, 0,
                              float(yaw or 0.0), float(pan), float(tilt)) + payload
@@ -268,6 +272,7 @@ class LidarReceiver:
         self.last_error: Optional[str] = None
         self.imu_quaternion = None
         self.pose_source: Optional[Callable[[], Optional[Tuple[float, float]]]] = None
+        self.driving_source: Optional[Callable[[], Optional[bool]]] = None
         self.tilt_callbacks: List[Callable[[str, float], None]] = []
         self.bump_callbacks: List[Callable[[float], None]] = []
         self._recent: deque = deque(maxlen=RECENT_BATCHES)
@@ -374,7 +379,8 @@ class LidarReceiver:
             if pts is not None and len(pts):
                 self._pending.append(pts)
                 self._counts["points"] += len(pts)
-        elif packet_type == IMU_PACKET_TYPE and packet_size >= IMU_PACKET_MIN:
+        elif (packet_type == IMU_PACKET_TYPE and packet_size >= IMU_PACKET_MIN
+              and self.config["imu"].get("enabled", True)):
             self.imu_quaternion = struct.unpack_from("<4f", packet, OFF_IMU_QUAT)
             gyro = np.array(struct.unpack_from("<3f", packet, OFF_IMU_GYRO), dtype=np.float64)
             accel = np.array(struct.unpack_from("<3f", packet, OFF_IMU_ACCEL), dtype=np.float64)
@@ -468,6 +474,19 @@ class LidarReceiver:
                 "floor_points": fit["points"], "rms_cm": round(fit["rms"] * 100, 2)}
 
     # ---------- imu ----------
+
+    def parked(self) -> bool:
+        """True only when WALL-E is known to be still: the tracks aren't being driven and,
+        if the IMU is on, it isn't turning."""
+        if self.driving_source is None:
+            return False
+        try:
+            driving = self.driving_source()
+        except Exception:
+            return False
+        if driving is None or driving:
+            return False
+        return not (self.imu_fresh() and self.yaw_rate != 0.0)
 
     def imu_fresh(self) -> bool:
         return bool(self.config["imu"].get("enabled", True)) and time.monotonic() - self._imu_time < 0.5
@@ -585,7 +604,7 @@ class LidarReceiver:
                 except Exception:
                     head = None
             frame = encode_frame(pts, self._seq, bool(self.config.get("compress", True)),
-                                 yaw=self.yaw if self.imu_fresh() else None, head=head)
+                                 yaw=self.yaw if self.imu_fresh() else None, head=head, parked=self.parked())
             self._counts["frames"] += 1
             for ws in list(self.subscribers):
                 task = self._in_flight.get(ws)
