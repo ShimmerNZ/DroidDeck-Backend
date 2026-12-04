@@ -435,6 +435,19 @@ class LidarReceiver:
 
     # ---------- mount ----------
 
+    def reload_config(self, hardware_config: Dict[str, Any]):
+        """Apply a reloaded hardware_config: mount, body crop box and every other lidar setting."""
+        section = (hardware_config or {}).get("hardware", {}).get("lidar", {})
+        config = _merge(DEFAULT_CONFIG, section)
+        box = config["body_box_m"]
+        self._box_min = np.array(box["min"], dtype=np.float32)
+        self._box_max = np.array(box["max"], dtype=np.float32)
+        self.config = config
+        mount = config["mount"]
+        self.set_mount(mount["position_m"], mount["rotation_deg"])
+        logger.info("Lidar config reloaded: mount position %s rotation %s",
+                    mount["position_m"], mount["rotation_deg"])
+
     def set_mount(self, position_m, rotation_deg):
         """Apply a sensor mounting position (metres) and rotation (roll, pitch, yaw degrees)."""
         self.config["mount"] = {"position_m": [float(v) for v in position_m],

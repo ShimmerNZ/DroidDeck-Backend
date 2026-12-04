@@ -17,6 +17,9 @@ from watchdog.events import FileSystemEventHandler
 
 logger = logging.getLogger(__name__)
 
+FILE_SETTLE_TRIES = 10
+FILE_SETTLE_DELAY_S = 0.2
+
 @dataclass
 class ConfigValidationResult:
     """Result of configuration validation"""
@@ -288,6 +291,14 @@ class ConfigurationManager:
             
             if config_name:
                 logger.info(f"Reloading config: {config_name}")
+
+                # Editors often truncate the file before writing it, so wait until it parses
+                for _ in range(FILE_SETTLE_TRIES):
+                    try:
+                        json.loads(config_path.read_text())
+                        break
+                    except (ValueError, OSError):
+                        time.sleep(FILE_SETTLE_DELAY_S)
                 
                 # Create backup before reloading
                 self.create_config_backup(config_name)

@@ -1095,6 +1095,10 @@ class WALLEBackend:
                 "controller_config",
                 lambda name, data: self.controller_input_processor.reload_controller_config()
             )
+            self.config_manager.register_reload_callback(
+                "hardware",
+                lambda name, data: self.lidar.reload_config(data)
+            )
 
             # Pre-warm the thread executor so the first ADC read doesn't
             # incur thread pool startup latency mid-scene
