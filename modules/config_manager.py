@@ -12,6 +12,7 @@ import threading
 from pathlib import Path
 from typing import Dict, Any, List, Callable
 from dataclasses import dataclass
+from modules.file_utils import BACKUPS_KEPT, prune_backups
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 
@@ -83,6 +84,7 @@ class ConfigurationManager:
         # Backup system
         self.backup_directory = self.config_directory / "backups"
         self.backup_directory.mkdir(parents=True, exist_ok=True)
+        self._prune_all_backups()
         
         # Statistics
         self.stats = {
@@ -328,6 +330,13 @@ class ConfigurationManager:
             except Exception as e:
                 logger.error(f"❌ Config callback error for {config_name}: {e}")
     
+    def _prune_all_backups(self):
+        """Trim every config's backups to the newest BACKUPS_KEPT at startup."""
+        stems = {p.stem.rsplit("_", 2)[0] for p in self.backup_directory.glob("*_*_*.json")}
+        removed = sum(prune_backups(self.backup_directory, stem) for stem in stems)
+        if removed:
+            logger.info(f"Removed {removed} old config backups (keeping {BACKUPS_KEPT} of each)")
+
     def create_config_backup(self, config_name: str) -> bool:
         """Create backup of configuration"""
         try:
@@ -336,16 +345,28 @@ class ConfigurationManager:
 
             # Use just the filename stem so paths like "resources/configs/scenes_config.json"
             # produce a clean backup name like "scenes_config_20260314_165428.json"
-            stem = Path(config_name).stem
+            stem = Path(self.config_files.get(config_name, config_name)).stem
+            content = json.dumps(self.configs[config_name], indent=2)
+
+            # Skip a backup identical to the newest one (a scene save backs up before the reload does)
+            newest = sorted(self.backup_directory.glob(f"{stem}_*.json"))
+            if newest:
+                try:
+                    if newest[-1].read_text() == content:
+                        return True
+                except OSError:
+                    pass
+
             timestamp = time.strftime("%Y%m%d_%H%M%S")
             backup_filename = f"{stem}_{timestamp}.json"
             backup_path = self.backup_directory / backup_filename
 
             with open(backup_path, 'w') as f:
-                json.dump(self.configs[config_name], f, indent=2)
+                f.write(content)
 
             self.stats["backups_created"] += 1
             logger.debug(f"Created config backup: {backup_filename}")
+            prune_backups(self.backup_directory, stem)
             return True
 
         except Exception as e:

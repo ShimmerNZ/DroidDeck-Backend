@@ -80,7 +80,7 @@
     {
       "behavior": "direct_servo",
       "target": "m1_ch1",
-      "center_offset": 84,
+      "center_offset": 70,
       "expo": 0.6
     }
   ],
@@ -112,7 +112,7 @@
     {
       "behavior": "toggle_servo",
       "target": "m2_ch2",
-      "position_1": 1172,
+      "position_1": 992,
       "position_2": 1350,
       "trigger_mode": "toggle"
     }

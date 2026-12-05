@@ -80,3 +80,23 @@ def load_json_safe(path, default: Optional[Any] = None) -> Any:
     except Exception as e:
         logger.error(f"Failed to read {path}: {e} - using default")
         return default
+
+
+BACKUPS_KEPT = 5
+
+
+def prune_backups(backup_dir, stem: str, keep: int = BACKUPS_KEPT) -> int:
+    """Delete all but the newest `keep` backups named <stem>_YYYYmmdd_HHMMSS.json. Returns how many went."""
+    removed = 0
+    try:
+        existing = sorted(p for p in Path(backup_dir).glob(f"{stem}_*.json")
+                          if p.stem[len(stem) + 1:].replace("_", "").isdigit())
+        for old in existing[:-keep] if keep > 0 else existing:
+            try:
+                old.unlink()
+                removed += 1
+            except OSError as e:
+                logger.warning(f"Could not remove old backup {old.name}: {e}")
+    except Exception as e:
+        logger.warning(f"Backup pruning failed for {stem}: {e}")
+    return removed

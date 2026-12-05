@@ -16,7 +16,7 @@ from pathlib import Path
 from dataclasses import dataclass
 
 from modules.servo_utils import parse_servo_id_safe
-from modules.file_utils import save_json_atomic
+from modules.file_utils import prune_backups, save_json_atomic
 
 
 # Audio duration utilities
@@ -1300,11 +1300,7 @@ class SceneEngine:
                 shutil.copy2(self.config_path, backup_path)
                 logger.info(f"Created backup: {backup_path}")
 
-                # Rotate: keep only the 10 most recent backups for this config
-                existing = sorted(backup_dir.glob(f"{stem}_*.json"), key=lambda p: p.stat().st_mtime)
-                for old_backup in existing[:-10]:
-                    old_backup.unlink()
-                    logger.debug(f"Removed old backup: {old_backup.name}")
+                prune_backups(backup_dir, stem)
             
             # Save to file - atomic write in the executor so a power cut
             # mid-save cannot truncate the scenes config and the event loop

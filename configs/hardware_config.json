@@ -41,6 +41,55 @@
         "max_speed": 4800,
         "acceleration": 3200
       }
+    },
+    "lidar": {
+      "mount": {
+        "position_m": [
+          0.0,
+          0.175,
+          0.1797
+        ],
+        "rotation_deg": [
+          94.738,
+          24.491,
+          -178.22
+        ]
+      },
+      "body_box_m": {
+        "min": [
+          -0.45,
+          -0.285,
+          -0.05
+        ],
+        "max": [
+          0.45,
+          0.235,
+          1.4
+        ]
+      },
+      "imu": {
+        "enabled": true
+      },
+      "brake": {
+        "half_width_m": 0.1,
+        "margin_m": 0.0
+      },
+      "voxel_m": 0.02,
+      "active": false
+    },
+    "drive": {
+      "crowd_speed_percent": 60
+    },
+    "logging": {
+      "debug_level": "INFO",
+      "module_debug": {
+        "camera": "INFO",
+        "servo": "INFO",
+        "controller": "INFO",
+        "scenes": "INFO",
+        "attention": "INFO",
+        "network": "INFO"
+      }
     }
   }
 }

@@ -11,9 +11,9 @@
     "deadband": 4
   },
   "m1_ch1": {
-    "min": 992,
-    "max": 2096,
-    "home": 1584,
+    "min": 800,
+    "max": 2200,
+    "home": 1570,
     "name": "Head Pan",
     "speed": 35,
     "accel": 5,
