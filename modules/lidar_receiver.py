@@ -65,6 +65,9 @@ FLAG_ZLIB = 1
 FLAG_YAW = 2
 FLAG_HEAD = 4
 FLAG_PARKED = 8
+FLAG_BRAKE = 16
+FLAG_BRAKE_LIMITING = 32
+BRAKE_GAP_CLEAR = 0xFFFF
 RECENT_BATCHES = 10
 RECEIVE_BUFFER_BYTES = 4 * 1024 * 1024
 
@@ -182,10 +185,14 @@ def parse_point_packet(data: bytes) -> Optional[np.ndarray]:
 
 
 def encode_frame(points: np.ndarray, seq: int, compress: bool = True, yaw: Optional[float] = None,
-                 head: Optional[Tuple[float, float]] = None, parked: bool = False) -> bytes:
+                 head: Optional[Tuple[float, float]] = None, parked: bool = False,
+                 brake_gap: Optional[float] = None, brake_clear: bool = False,
+                 brake_limiting: bool = False) -> bytes:
     """Binary frame: header + int16 millimetre xyz, zlib compressed when asked.
-    The header also carries the body's integrated yaw and the head pose when known, and a flag
-    while WALL-E is known to be standing still."""
+    The header also carries the body's integrated yaw and the head pose when known, a flag
+    while WALL-E is known to be standing still, and the auto-brake gap in centimetres
+    (BRAKE_GAP_CLEAR for a clear path) while auto-braking is watching, flagged when it would hold
+    forward drive below full speed."""
     mm = np.clip(np.round(points * 1000.0), -32767, 32767).astype("<i2")
     payload = mm.tobytes()
     flags = 0
@@ -198,8 +205,17 @@ def encode_frame(points: np.ndarray, seq: int, compress: bool = True, yaw: Optio
         flags |= FLAG_HEAD
     if parked:
         flags |= FLAG_PARKED
+    gap_cm = 0
+    if brake_clear:
+        flags |= FLAG_BRAKE
+        gap_cm = BRAKE_GAP_CLEAR
+    elif brake_gap is not None:
+        flags |= FLAG_BRAKE
+        gap_cm = int(min(BRAKE_GAP_CLEAR - 1, max(0, round(brake_gap * 100))))
+        if brake_limiting:
+            flags |= FLAG_BRAKE_LIMITING
     pan, tilt = head if head is not None else (0.0, 0.0)
-    return FRAME_HEADER.pack(FRAME_MAGIC, seq & 0xFFFFFFFF, time.time(), len(points), flags, 0,
+    return FRAME_HEADER.pack(FRAME_MAGIC, seq & 0xFFFFFFFF, time.time(), len(points), flags, gap_cm,
                              float(yaw or 0.0), float(pan), float(tilt)) + payload
 
 
@@ -468,6 +484,15 @@ class LidarReceiver:
 
     # ---------- auto-brake ----------
 
+    def _brake_frame_fields(self) -> Dict[str, Any]:
+        if not self.brake_watching():
+            return {}
+        gap = self.brake_gap()
+        if gap is None:
+            return {"brake_clear": True}
+        allowed = self.allowed_speed_fraction()
+        return {"brake_gap": gap, "brake_limiting": allowed is not None and allowed < 1.0}
+
     def _update_clearance(self, pts: np.ndarray):
         """Free distance ahead of WALL-E's front edge along a corridor as wide as the tracks plus a margin.
         The min_points-th nearest return counts, so a few stray points don't stop him."""
@@ -482,6 +507,19 @@ class LidarReceiver:
         else:
             self.clearance_m = float(np.partition(sel[:, 1], need - 1)[need - 1] - front)
         self._clearance_time = time.monotonic()
+
+    def brake_watching(self) -> bool:
+        """Auto-braking is switched on and has fresh lidar data."""
+        cfg = self.config["brake"]
+        return (self.enabled and self.active and bool(cfg.get("enabled", True))
+                and time.monotonic() - self._clearance_time <= float(cfg["max_age_s"]))
+
+    def brake_gap(self) -> Optional[float]:
+        """Room left before auto-brake stops forward drive completely: 0 means it won't move forward.
+        None for a clear path."""
+        if self.clearance_m is None:
+            return None
+        return max(0.0, self.clearance_m - float(self.config["brake"]["buffer_m"]))
 
     def allowed_speed_fraction(self) -> Optional[float]:
         """Fastest forward speed, as a fraction of top speed, that can still stop before the obstacle ahead.
@@ -710,7 +748,8 @@ class LidarReceiver:
                 except Exception:
                     head = None
             frame = encode_frame(pts, self._seq, bool(self.config.get("compress", True)),
-                                 yaw=self.yaw if self.imu_fresh() else None, head=head, parked=self.parked())
+                                 yaw=self.yaw if self.imu_fresh() else None, head=head, parked=self.parked(),
+                                 **self._brake_frame_fields())
             self._counts["frames"] += 1
             for ws in list(self.subscribers):
                 task = self._in_flight.get(ws)
@@ -767,6 +806,7 @@ class LidarReceiver:
             "enabled": self.enabled,
             "active": self.active,
             "clearance_m": None if self.clearance_m is None else round(self.clearance_m, 2),
+            "brake_gap_m": None if self.brake_gap() is None else round(self.brake_gap(), 2),
             "listening": self.transport is not None,
             "connected": self.is_connected(),
             "lidar_ip": self.source_ip or self.config["lidar_ip"],
