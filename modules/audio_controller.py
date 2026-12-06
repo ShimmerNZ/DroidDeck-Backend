@@ -22,17 +22,19 @@ logger = logging.getLogger(__name__)
 # ===== Audio device selection helpers (SDL/ALSA/Pulse) =====
 def _detect_usb_alsa_card() -> Optional[int]:
     """
-    Returns the ALSA card index for the AB13X USB Audio device, or None if not found.
+    Returns the ALSA card index for the first USB audio device, or None if not found.
     Parses `aplay -l` output safely.
     """
     try:
         out = subprocess.check_output(["aplay", "-l"], text=True, stderr=subprocess.STDOUT)
         for line in out.splitlines():
             line = line.strip()
-            # Example line: "card 2: Audio [AB13X USB Audio], device 0: USB Audio [USB Audio]"
-            if line.startswith("card ") and "AB13X USB Audio" in line:
+            # Example lines:
+            #   "card 2: Audio [AB13X USB Audio], device 0: USB Audio [USB Audio]"
+            #   "card 3: Set [C-Media USB Headphone Set], device 0: USB Audio [USB Audio]"
+            if line.startswith("card ") and "USB Audio" in line:
                 # Extract the number after 'card '
-                # tokens: ["card", "2:", "Audio", "[AB13X", "USB", "Audio],", ...]
+                # tokens: ["card", "2:", ...]
                 num_token = line.split()[1]
                 num = int(num_token.rstrip(":"))
                 return num
