@@ -6,8 +6,11 @@ Centralized hardware abstraction and management with batch command optimization
 """
 
 import asyncio
+import json
 import logging
+import os
 import time
+from pathlib import Path
 from typing import Dict, List, Any, Optional, Callable, Tuple
 from dataclasses import dataclass
 
@@ -23,6 +26,15 @@ from modules.shared_serial_manager import (
 from modules.nema23_controller import NEMA23Controller, StepperConfig, StepperControlInterface
 
 logger = logging.getLogger(__name__)
+
+# Per-channel output inversion. Channels with "invert": true in servo_config.json
+# are mirrored around INVERT_CENTER_US at the hardware boundary, so every layer
+# above (mixer, joystick, scenes, Bottango live driver) keeps working in the
+# original direction. The config file is re-checked at most once per interval
+# and reloaded only when its modification time changes.
+SERVO_CONFIG_PATH = Path(__file__).resolve().parent.parent / "configs" / "servo_config.json"
+INVERT_CENTER_US = 1500.0
+INVERT_RELOAD_INTERVAL = 1.0
 
 # GPIO compatibility layer
 from modules.gpio_compat import (
@@ -95,6 +107,12 @@ class HardwareService:
         # Callbacks for hardware events
         self.emergency_stop_callbacks = []
         self.hardware_status_callbacks = []
+
+        # Inverted channel tracking (loaded from servo_config.json)
+        self._inverted_channels: set = set()
+        self._invert_mtime: Optional[float] = None
+        self._invert_last_check = 0.0
+        self._refresh_inverted_channels(force=True)
 
         # Initialize hardware
         self.initialize_hardware()
@@ -254,6 +272,56 @@ class HardwareService:
                 except Exception as e:
                     logger.error(f"Emergency stop callback error: {e}")
 
+    # ==================== OUTPUT INVERSION ====================
+
+    def _refresh_inverted_channels(self, force: bool = False):
+        """Reload the set of inverted channels if servo_config.json has changed"""
+        now = time.monotonic()
+        if not force and now - self._invert_last_check < INVERT_RELOAD_INTERVAL:
+            return
+        self._invert_last_check = now
+
+        try:
+            mtime = os.path.getmtime(SERVO_CONFIG_PATH)
+        except OSError:
+            return
+
+        if not force and mtime == self._invert_mtime:
+            return
+
+        try:
+            with open(SERVO_CONFIG_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            # Leave mtime unchanged so a partially written file is retried
+            logger.warning(f"Could not read servo invert settings: {e}")
+            return
+
+        inverted = {
+            key for key, cfg in data.items()
+            if isinstance(cfg, dict) and cfg.get("invert") is True
+        }
+        self._invert_mtime = mtime
+
+        if force or inverted != self._inverted_channels:
+            self._inverted_channels = inverted
+            logger.info(f"Inverted servo channels: {sorted(inverted) if inverted else 'none'}")
+
+    def _is_inverted(self, channel_key: str) -> bool:
+        self._refresh_inverted_channels()
+        return channel_key in self._inverted_channels
+
+    @staticmethod
+    def _mirror(value):
+        """Mirror a pulse width around the inversion centre"""
+        return 2.0 * INVERT_CENTER_US - float(value)
+
+    def _mirror_readback(self, channel_key: str, position):
+        """Convert a position read from the Maestro back to the logical direction"""
+        if position is None or position <= 0 or not self._is_inverted(channel_key):
+            return position
+        return int(round(self._mirror(position)))
+
     # ==================== BATCH SERVO CONTROL METHODS ====================
 
     async def set_multiple_servo_targets(self, maestro_id: str, servo_configs: List[Dict[str, Any]],
@@ -302,9 +370,22 @@ class HardwareService:
 
             # Check if the Maestro controller supports batch commands
             if hasattr(maestro, 'set_multiple_targets_with_settings'):
+                # Apply output inversion to copies so callers' dicts are untouched.
+                # The individual-command fallback below receives the original
+                # configs because set_servo_position applies inversion itself.
+                self._refresh_inverted_channels()
+                prefix = maestro_id[0] + maestro_id[-1]
+                hardware_configs = []
+                for cfg in servo_configs:
+                    target = cfg.get("target")
+                    if target is not None and f"{prefix}_ch{cfg.get('channel')}" in self._inverted_channels:
+                        cfg = dict(cfg)
+                        cfg["target"] = self._mirror(target)
+                    hardware_configs.append(cfg)
+
                 # Use the batch method
                 success = maestro.set_multiple_targets_with_settings(
-                    servo_configs, priority=cmd_priority
+                    hardware_configs, priority=cmd_priority
                 )
 
                 if success:
@@ -449,11 +530,17 @@ class HardwareService:
             }
             cmd_priority = priority_map.get(priority.lower(), CommandPriority.NORMAL)
 
+            # Apply output inversion for this channel if configured
+            output = self._mirror(position) if self._is_inverted(channel_key) else position
+
             # Send command
-            success = maestro.set_target(channel, position, priority=cmd_priority)
+            success = maestro.set_target(channel, output, priority=cmd_priority)
 
             if success:
-                logger.debug(f"Servo {channel_key} -> {position} ({priority})")
+                if output != position:
+                    logger.debug(f"Servo {channel_key} -> {position} (inverted to {output}) ({priority})")
+                else:
+                    logger.debug(f"Servo {channel_key} -> {position} ({priority})")
                 # Update individual command statistics
                 self.batch_stats["individual_commands_sent"] += 1
             else:
@@ -499,7 +586,10 @@ class HardwareService:
             maestro_num, channel = self._parse_servo_id(channel_key)
             maestro = self.maestro1 if maestro_num == 1 else self.maestro2
 
-            success = maestro.get_position(channel, callback=callback)
+            def logical_callback(position):
+                callback(self._mirror_readback(channel_key, position))
+
+            success = maestro.get_position(channel, callback=logical_callback)
             return success
 
         except Exception as e:
@@ -520,6 +610,11 @@ class HardwareService:
                 try:
                     if positions is None:
                         positions = {}
+
+                    positions = {
+                        ch: self._mirror_readback(f"m{maestro_num}_ch{ch}", pos)
+                        for ch, pos in positions.items()
+                    }
 
                     # Just call the callback directly - no async handling
                     callback(positions)
