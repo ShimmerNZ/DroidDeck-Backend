@@ -554,12 +554,6 @@ class WALLEBackend:
         """Setup callbacks between components"""
         try:
             # Hardware service callbacks
-            if hasattr(self.hardware_service, 'register_emergency_stop_callback'):
-                self.hardware_service.register_emergency_stop_callback(self.handle_emergency_stop_event)
-                logger.info("Emergency stop callback registered")
-            else:
-                logger.warning("Emergency stop callback method not available")
-
             if hasattr(self.hardware_service, 'register_hardware_status_callback'):
                 self.hardware_service.register_hardware_status_callback(self.handle_hardware_status_change)
                 logger.info("Hardware status callback registered")
@@ -792,17 +786,10 @@ class WALLEBackend:
                 logger.info("Already shutting down, ignoring additional signals")
                 return
 
-            # Set running to False immediately to stop main loop
+            # The main loop in start() sees this and runs shutdown() to completion
             self.running = False
 
-            if self.loop and self.loop.is_running():
-                # Create shutdown task and wait for it
-                shutdown_task = self.loop.create_task(self.shutdown())
-
-                # Don't set a timeout callback that calls os._exit immediately
-                # Instead, let the main loop handle the shutdown gracefully
-
-            else:
+            if not (self.loop and self.loop.is_running()):
                 # If no event loop, force exit
                 logger.warning("No event loop running, forcing immediate exit")
                 os._exit(1)
@@ -1020,7 +1007,7 @@ class WALLEBackend:
 
         # Stop current scene if enabling failsafe
         if enabled:
-            await self.scene_engine.stop_current_scene()
+            await self.scene_engine.stop_current_scene(return_home=False)
 
         # Broadcast state change
         await self.broadcast_message({
@@ -1219,6 +1206,10 @@ class WALLEBackend:
 
         self.running = False
 
+        # Stop the tracks and stepper before anything slower runs
+        if not self.failsafe_active:
+            await self.toggle_failsafe(enable=True)
+
         # Tell systemd we're stopping and stop the watchdog pings so it
         # doesn't race a slow shutdown against the WatchdogSec window
         if self.loop_monitor:
@@ -1330,7 +1321,7 @@ class WALLEBackend:
 
             logger.info("Stopping scene engine...")
             try:
-                await asyncio.wait_for(self.scene_engine.stop_current_scene(), timeout=2.0)
+                await asyncio.wait_for(self.scene_engine.stop_current_scene(return_home=False), timeout=2.0)
             except asyncio.TimeoutError:
                 logger.warning("Scene engine stop timeout")
 
@@ -1387,16 +1378,6 @@ class WALLEBackend:
                 "triggered_at": alert.first_triggered
             },
             "reading": reading_data,
-            "timestamp": time.time()
-        })
-
-    async def handle_emergency_stop_event(self):
-        """Handle emergency stop events from hardware"""
-        self.state = SystemState.EMERGENCY
-
-        await self.broadcast_message({
-            "type": "emergency_stop",
-            "source": "hardware_interrupt",
             "timestamp": time.time()
         })
 
@@ -1819,7 +1800,7 @@ async def main():
         traceback.print_exc()
     finally:
         # Ensure cleanup happens
-        if backend and hasattr(backend, '_shutdown_started') and not backend._shutdown_started:
+        if backend and not getattr(backend, '_shutdown_started', False):
             try:
                 logger.info("Running final cleanup...")
                 await asyncio.wait_for(backend.shutdown(), timeout=5.0)

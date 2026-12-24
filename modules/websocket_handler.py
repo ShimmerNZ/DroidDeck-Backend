@@ -1461,11 +1461,18 @@ class WebSocketMessageHandler:
                 logger.error(f"Failed to enumerate Bottango scenes: {e}")
                 return []
     async def _handle_emergency_stop(self, websocket, data: Dict[str, Any]):
-        """Handle emergency stop command"""
+        """Handle emergency stop command by engaging failsafe"""
         logger.critical("EMERGENCY STOP ACTIVATED via WebSocket")
-        
-        # Emergency stop all systems
-        await self.hardware_service.emergency_stop_all()
+
+        await self.backend.set_failsafe_mode(True)
+        if not self.backend.failsafe_active:
+            await self._send_error_response(websocket, "Emergency stop failed - cut the power")
+            return
+
+        await self.backend.broadcast_message({
+            "type": "failsafe_state",
+            "failsafe_active": True
+        })
         
         # Broadcast emergency message
         await self.backend.broadcast_message({

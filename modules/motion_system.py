@@ -5,7 +5,7 @@ import asyncio
 import json
 import logging
 import time
-from typing import Dict, Set, List, Optional, Any, Callable, Tuple
+from typing import Dict, Set, List, Optional, Any, Callable, Tuple, Iterable
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -859,6 +859,11 @@ class MotionMixer:
 
     TICK_RATE = 50        # Hz
     TICK_INTERVAL = 1.0 / TICK_RATE
+    HOLD_LAYER = "hold_failsafe"          # keeps scene channels still during failsafe
+    RETURN_FROM_LAYER = "hold_return_from"  # where a return to home started
+    RETURN_HOME_LAYER = "hold_return_home"  # home positions underneath it
+    RETURN_RATE = 600.0          # us per second for a return to home
+    RETURN_MIN_SECONDS = 0.3
     RESYNC_TICKS = 2      # ticks behind schedule before the tick schedule restarts
 
     def __init__(self, hardware_service=None, servo_config_path: str = "configs/servo_config.json"):
@@ -1024,7 +1029,8 @@ class MotionMixer:
         can't move a track. Engaging also immediately forces every protected
         channel to home, so movement stops as soon as failsafe is toggled on
         rather than continuing until the last commanded value happens to go
-        stale.
+        stale. Scene movement is held where it is, and channels with live
+        input ease back to it when failsafe is released.
         """
         self._failsafe_active = active
         if active and self.joystick_layer and self._protected_channels:
@@ -1038,6 +1044,95 @@ class MotionMixer:
                 f"Motion mixer failsafe engaged - protected channels forced to stop ({stop}): "
                 f"{sorted(self._protected_channels)}"
             )
+        if active:
+            self._hold_scene_motion()
+        else:
+            self._release_scene_hold()
+
+    def _take_scene_channels(self) -> Dict[str, float]:
+        """Remove every scene and hold layer and return where their channels were,
+        excluding live input. Channels that have not been moved yet are left out."""
+        channels: Set[str] = set()
+        for name, layer in list(self.layers.items()):
+            if layer.priority > 0:
+                channels.update(layer.channel_values)
+                del self.layers[name]
+        self.timeline_players.clear()
+        positions = {}
+        for channel_id in channels - self._protected_channels:
+            state = self.constraints.states.get(channel_id)
+            if state and state.initialized:
+                positions[channel_id] = state.last_output - self._additive_offset(channel_id)
+        return positions
+
+    def _hold_scene_motion(self):
+        """Stop all scene movement and hold those channels at their current position"""
+        positions = self._take_scene_channels()
+        if not positions:
+            return
+        layer = MotionLayer(name=self.HOLD_LAYER, priority=9, blend_mode=BlendMode.OVERRIDE)
+        for channel_id, position in positions.items():
+            layer.set_channel(channel_id, position)
+        layer.set_immediate(1.0)
+        self.layers[layer.name] = layer
+        logger.info(f"Motion mixer holding scene channels: {sorted(positions)}")
+
+    def _release_scene_hold(self):
+        """Drop the failsafe hold. Channels with live input ease back to it, the
+        rest stay where they are."""
+        layer = self.layers.pop(self.HOLD_LAYER, None)
+        if layer:
+            self._ease_home({ch: pos for ch, pos in layer.channel_values.items()
+                             if self._has_live_input(ch)})
+
+    def return_scene_channels_home(self, channels: Iterable[str]):
+        """End all scene movement and ease the given channels, plus any scene
+        channel with live input, back to home. Channels that have not been moved
+        since startup are left alone."""
+        targets = set(channels) - self._protected_channels
+        positions = {ch: pos for ch, pos in self._take_scene_channels().items()
+                     if ch in targets or self._has_live_input(ch)}
+        for channel_id in targets - set(positions):
+            state = self.constraints.states.get(channel_id)
+            if state and state.initialized:
+                positions[channel_id] = state.last_output - self._additive_offset(channel_id)
+        self._ease_home(positions)
+
+    def _has_live_input(self, channel_id: str) -> bool:
+        """Whether a joystick, gaze or head movement layer is setting this channel"""
+        return any(layer.priority <= 0 and channel_id in layer.channel_values
+                   for layer in self.layers.values())
+
+    def _ease_home(self, positions: Dict[str, float]):
+        """Move channels from the given positions to home at a steady rate"""
+        homes = {ch: self.constraints.get_home_position(ch) for ch in positions}
+        distance = max((abs(positions[ch] - homes[ch]) for ch in positions), default=0.0)
+        if distance <= 0.0:
+            return
+        duration = max(self.RETURN_MIN_SECONDS, distance / self.RETURN_RATE)
+        for name, priority, values, seconds in (
+            (self.RETURN_HOME_LAYER, 8, homes, duration + 0.1),
+            (self.RETURN_FROM_LAYER, 9, positions, duration),
+        ):
+            layer = MotionLayer(name=name, priority=priority,
+                                blend_mode=BlendMode.OVERRIDE, auto_remove=True)
+            for channel_id, value in values.items():
+                layer.set_channel(channel_id, value)
+            layer.set_immediate(1.0)
+            layer.fade_out(seconds)
+            self.layers[name] = layer
+
+    def _drop_held_channels(self, channels: Iterable[str]):
+        """Hand held or returning channels over to a scene that now drives them"""
+        for name in (self.HOLD_LAYER, self.RETURN_FROM_LAYER, self.RETURN_HOME_LAYER):
+            layer = self.layers.get(name)
+            if not layer:
+                continue
+            for channel_id in channels:
+                layer.channel_values.pop(channel_id, None)
+                layer.channel_mask.discard(channel_id)
+            if not layer.channel_values:
+                del self.layers[name]
 
     def set_drive_hold(self, active: bool, reason: str = "stepper move"):
         """Hold the protected (track) channels at stop for the duration of an
@@ -1297,6 +1392,8 @@ class MotionMixer:
         if getattr(player, 'completed', False) and not getattr(player, 'playing', False):
             logger.error(f"Scene '{scene_name}' could not start (no v2 tracks/segments and no steps)")
             return False
+
+        self._drop_held_channels(locked_channels)
 
         # Build readable detail string (segments vs steps)
         try:

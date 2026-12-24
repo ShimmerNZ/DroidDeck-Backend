@@ -62,6 +62,9 @@ class SceneEngine:
     RETRIGGER_GUARD_SECONDS = 0.5
     # Longest to wait for an interrupted scene to wind down
     INTERRUPT_TIMEOUT_SECONDS = 3.0
+    # Head tilt, head pan, left and right eye tilt, left and right arm: sent
+    # back to their saved home positions when a scene is stopped by hand
+    STOP_HOME_CHANNELS = ("m1_ch0", "m1_ch1", "m1_ch2", "m1_ch3", "m2_ch0", "m2_ch1")
 
     def __init__(self, hardware_service, audio_controller, config_path: str = "configs/scenes_config.json",
                  motion_mixer=None):
@@ -1100,8 +1103,12 @@ class SceneEngine:
     
     # ==================== SCENE CONTROL METHODS ====================
     
-    async def stop_current_scene(self) -> bool:
-        """Stop the currently playing scene"""
+    async def stop_current_scene(self, return_home: bool = True) -> bool:
+        """Stop the currently playing scene.
+
+        With return_home the head, eyes and arms ease back to their saved home
+        positions; without it no servo is moved.
+        """
         if not self.scene_playing:
             logger.info("No scene currently playing")
             return True
@@ -1114,49 +1121,11 @@ class SceneEngine:
         if self.audio_controller:
             self.audio_controller.stop()
         
-        # Return servos to neutral positions
-        await self._return_servos_to_neutral()
+        if return_home and self.motion_mixer:
+            self.motion_mixer.return_scene_channels_home(self.STOP_HOME_CHANNELS)
         
         logger.info("Scene stopped successfully")
         return True
-    
-    async def _return_servos_to_neutral(self):
-        """Return all servos to neutral positions"""
-        try:
-            # Define neutral positions for common servo channels
-            neutral_positions = {
-                "m1_ch0": 1500,  # Head pan
-                "m1_ch1": 1500,  # Head tilt
-                "m1_ch2": 1500,  # Eye movement
-                "m1_ch3": 1500,  # Arm
-                "m2_ch0": 1500,  # Body servo
-                "m2_ch1": 1500,  # Additional servo
-            }
-            
-            # Group by Maestro for batch commands
-            maestro1_neutrals = []
-            maestro2_neutrals = []
-            
-            for servo_id, position in neutral_positions.items():
-                maestro_num, channel = self._parse_servo_id(servo_id)
-                
-                servo_config = {"channel": channel, "target": position, "speed": 30}
-                
-                if maestro_num == 1:
-                    maestro1_neutrals.append(servo_config)
-                elif maestro_num == 2:
-                    maestro2_neutrals.append(servo_config)
-            
-            # Send batch commands
-            if maestro1_neutrals:
-                await self._send_maestro_batch("maestro1", maestro1_neutrals)
-            if maestro2_neutrals:
-                await self._send_maestro_batch("maestro2", maestro2_neutrals)
-            
-            logger.debug("Returned servos to neutral positions")
-            
-        except Exception as e:
-            logger.error(f"Failed to return servos to neutral: {e}")
     
     # ==================== SCENE QUERY AND MANAGEMENT ====================
     

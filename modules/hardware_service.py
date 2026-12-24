@@ -39,7 +39,6 @@ INVERT_RELOAD_INTERVAL = 1.0
 # GPIO compatibility layer
 from modules.gpio_compat import (
     read_input,
-    setup_button_callback,
     cleanup_gpio,
     is_gpio_available,
     get_gpio_library
@@ -61,7 +60,6 @@ class HardwareConfig:
     motor_dir_pin: int = 12
     motor_enable_pin: int = 13
     limit_switch_pin: int = 26
-    emergency_stop_pin: int = 25
     failsafe_indicator_pin: int = 24
 
     # Stepper motor settings
@@ -85,7 +83,6 @@ class HardwareService:
     def __init__(self, config: HardwareConfig):
         self.config = config
         self.initialization_complete = False
-        self.emergency_stop_active = False
 
         # Hardware components
         self.maestro1: Optional[MaestroControllerShared] = None
@@ -105,7 +102,6 @@ class HardwareService:
         }
 
         # Callbacks for hardware events
-        self.emergency_stop_callbacks = []
         self.hardware_status_callbacks = []
 
         # Inverted channel tracking (loaded from servo_config.json)
@@ -130,10 +126,6 @@ class HardwareService:
             # Initialize stepper motor system
             if success:
                 success = self.setup_stepper_system()
-
-            # Setup safety systems
-            if success:
-                success = self.setup_safety_systems()
 
             self.initialization_complete = success
 
@@ -228,49 +220,6 @@ class HardwareService:
         except Exception as e:
             logger.error(f"Stepper system setup failed: {e}")
             return False
-
-    def setup_safety_systems(self) -> bool:
-        """Setup emergency stop and safety systems"""
-        if not is_gpio_available():
-            logger.warning("GPIO not available - safety systems disabled")
-            return True  # Don't fail initialization
-
-        try:
-            # Setup emergency stop button (normally closed, active low)
-            estop_ok = setup_button_callback(
-                self.config.emergency_stop_pin,
-                self._emergency_stop_triggered,
-                edge="falling"  # Trigger when button pressed (goes LOW)
-            )
-
-            if estop_ok:
-                logger.info("Emergency stop system configured")
-
-            logger.info("Limit switch handled by stepper controller")
-
-            logger.info(f"Safety systems initialized using {get_gpio_library()}")
-            return True
-
-        except Exception as e:
-            logger.error(f"Failed to setup safety systems: {e}")
-            return False
-
-    def _emergency_stop_triggered(self):
-        """Handle emergency stop button press"""
-        logger.critical("EMERGENCY STOP ACTIVATED!")
-        self.emergency_stop_active = True
-
-        # Stop all motors immediately
-        if self.stepper_controller:
-            self.stepper_controller.emergency_stop()
-
-        # Trigger callback if registered
-        if hasattr(self, 'emergency_stop_callbacks'):
-            for callback in self.emergency_stop_callbacks:
-                try:
-                    callback()
-                except Exception as e:
-                    logger.error(f"Emergency stop callback error: {e}")
 
     # ==================== OUTPUT INVERSION ====================
 
@@ -767,36 +716,6 @@ class HardwareService:
             logger.error(f"Get stepper status error: {e}")
             return {"available": False, "error": str(e)}
 
-    # ==================== EMERGENCY STOP METHODS ====================
-
-    async def emergency_stop_all(self):
-        """Async emergency stop all hardware"""
-        logger.critical("EMERGENCY STOP - All Hardware")
-        self.emergency_stop_active = True
-
-        try:
-            # Stop all Maestro servos
-            if self.maestro1:
-                self.maestro1.emergency_stop()
-            if self.maestro2:
-                self.maestro2.emergency_stop()
-
-            # Stop stepper motor
-            if self.stepper_controller:
-                self.stepper_controller.emergency_stop()
-
-            # Notify emergency stop callbacks
-            for callback in self.emergency_stop_callbacks:
-                try:
-                    await callback()
-                except Exception as e:
-                    logger.error(f"Emergency stop callback error: {e}")
-
-            logger.critical("Emergency stop complete")
-
-        except Exception as e:
-            logger.error(f"Emergency stop error: {e}")
-
     # ==================== PERFORMANCE MONITORING AND STATISTICS ====================
 
     def _calculate_efficiency_rating(self, batch_commands: int, total_commands: int) -> str:
@@ -917,7 +836,6 @@ class HardwareService:
         try:
             hardware_status = {
                 "initialization_complete": self.initialization_complete,
-                "emergency_stop_active": self.emergency_stop_active,
                 "gpio_library": get_gpio_library(),
                 "gpio_available": is_gpio_available(),
                 "hardware": {
@@ -951,12 +869,10 @@ class HardwareService:
                 "gpio_status": {
                     "library_used": get_gpio_library(),
                     "available": is_gpio_available(),
-                    "emergency_stop_pin": self.config.emergency_stop_pin,
                     "limit_switch_pin": self.config.limit_switch_pin,
                     "motor_step_pin": self.config.motor_step_pin,
                     "motor_dir_pin": self.config.motor_dir_pin,
                     "motor_enable_pin": self.config.motor_enable_pin,
-                    "emergency_stop_state": self._get_emergency_stop_state(),
                     "limit_switch_state": self._get_limit_switch_state()
                 }
             }
@@ -983,19 +899,6 @@ class HardwareService:
         except Exception as e:
             logger.error(f"Failed to get comprehensive status: {e}")
             return {"error": str(e)}
-
-    def _get_emergency_stop_state(self) -> Optional[bool]:
-        """Get current emergency stop button state"""
-        if not is_gpio_available():
-            return None
-
-        try:
-            # Emergency stop is active when pin is LOW (button pressed)
-            state = read_input(self.config.emergency_stop_pin)
-            return not state if state is not None else None
-        except Exception as e:
-            logger.debug(f"Failed to read emergency stop state: {e}")
-            return None
 
     def _get_limit_switch_state(self) -> Optional[bool]:
         """Get current limit switch state"""
@@ -1119,15 +1022,6 @@ class HardwareService:
 
         if is_gpio_available():
             try:
-                # Test emergency stop pin
-                if hasattr(self.config, 'emergency_stop_pin'):
-                    try:
-                        state = read_input(self.config.emergency_stop_pin)
-                        test_result["details"]["emergency_stop_state"] = bool(state) if state is not None else False
-                        test_result["details"]["pins_configured"].append("emergency_stop")
-                    except Exception:
-                        pass
-
                 # Test limit switch pin
                 if hasattr(self.config, 'limit_switch_pin'):
                     try:
@@ -1262,14 +1156,6 @@ class HardwareService:
 
     # ==================== CALLBACK MANAGEMENT ====================
 
-    def register_emergency_stop_callback(self, callback: Callable):
-        """Register callback for emergency stop events"""
-        if not hasattr(self, 'emergency_stop_callbacks'):
-            self.emergency_stop_callbacks = []
-
-        self.emergency_stop_callbacks.append(callback)
-        logger.debug(f"Registered emergency stop callback ({len(self.emergency_stop_callbacks)} total)")
-
     def register_hardware_status_callback(self, callback: Callable):
         """Register callback for hardware status changes"""
         if not hasattr(self, 'hardware_status_callbacks'):
@@ -1335,7 +1221,6 @@ def create_hardware_service(config_dict: Dict[str, Any]) -> HardwareService:
             motor_dir_pin=hw_config.get("gpio", {}).get("motor_dir_pin", 12),
             motor_enable_pin=hw_config.get("gpio", {}).get("motor_enable_pin", 13),
             limit_switch_pin=hw_config.get("gpio", {}).get("limit_switch_pin", 26),
-            emergency_stop_pin=hw_config.get("gpio", {}).get("emergency_stop_pin", 25),
             failsafe_indicator_pin=hw_config.get("gpio", {}).get("failsafe_indicator_pin", 24),
             telemetry_interval=hw_config.get("timing", {}).get("telemetry_interval", 0.2),
             servo_update_rate=hw_config.get("timing", {}).get("servo_update_rate", 0.02),
