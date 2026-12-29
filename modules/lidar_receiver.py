@@ -97,6 +97,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "half_width_m": 0.43,
         "margin_m": 0.1,
         "max_z_m": 1.5,
+        "cone_deg": 45.0,
         "lookahead_m": 4.0,
         "min_points": 6,
         "reaction_s": 0.35,
@@ -535,12 +536,15 @@ class LidarReceiver:
 
     def _update_clearance(self, pts: np.ndarray):
         """Free distance ahead of WALL-E's front edge along a corridor as wide as the tracks plus a margin.
-        The min_points-th nearest return counts, so a few stray points don't stop him."""
+        The min_points-th nearest return counts, so a few stray points don't stop him. Only returns within
+        cone_deg above or below the sensor's level count, which leaves out his own frame, shell and head."""
         cfg = self.config["brake"]
         front = float(self._box_max[1])
         half = float(cfg["half_width_m"]) + float(cfg["margin_m"])
         sel = pts[(np.abs(pts[:, 0]) <= half) & (pts[:, 1] > front)
                   & (pts[:, 1] < front + float(cfg["lookahead_m"])) & (pts[:, 2] <= float(cfg["max_z_m"]))]
+        slope = math.tan(math.radians(min(89.0, max(1.0, float(cfg["cone_deg"])))))
+        sel = sel[np.abs(sel[:, 2] - self._pos[2]) <= slope * (sel[:, 1] - self._pos[1])]
         need = max(1, int(cfg["min_points"]))
         if len(sel) < need:
             self.clearance_m = None
