@@ -1644,6 +1644,18 @@ def _get_esp32_ip_from_arp(iface: str = "wlan0ap") -> Optional[str]:
     return None
 
 
+def _answers_ping(ip: str) -> bool:
+    """Whether a device on the network replies to a single ping"""
+    try:
+        return subprocess.run(
+            ["ping", "-c", "1", "-W", "1", ip],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3
+        ).returncode == 0
+    except Exception as e:
+        logger.debug(f"ping {ip} failed: {e}")
+        return False
+
+
 def _espeak(text: str, backend) -> None:
     """
     Render speech via espeak --stdout and play the wav through pygame,
@@ -1677,7 +1689,7 @@ async def announce_network_info(backend):
     """
     Speak the Steam Deck-facing IP (wlan1), the ESP32 camera IP and the lidar IP.
     ESP32 IP is discovered from the neighbour table on wlan0ap; the lidar IP is
-    the source address of its UDP packets.
+    the source address of its UDP packets, or its configured address in standby.
     Audio is rendered via espeak --stdout and played through pygame.
     """
     await asyncio.sleep(8)
@@ -1716,8 +1728,15 @@ async def announce_network_info(backend):
     lidar = backend.lidar
     if lidar.enabled:
         await asyncio.sleep(1)
-        if lidar.is_connected():
-            spoken_lidar = ", ".join(lidar.status()["lidar_ip"].split("."))
+        status = lidar.status()
+        found = status["connected"]
+        if not found and status["standby"]:
+            # The L2 sends no packets in standby, so check it is on the network instead
+            found = await asyncio.get_running_loop().run_in_executor(
+                None, _answers_ping, status["lidar_ip"]
+            )
+        if found:
+            spoken_lidar = ", ".join(status["lidar_ip"].split("."))
             text = f"Lidar: {spoken_lidar}"
         else:
             logger.warning("Lidar not sending packets")
