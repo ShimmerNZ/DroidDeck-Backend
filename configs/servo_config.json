@@ -1,8 +1,8 @@
 {
   "m1_ch0": {
-    "min": 848,
-    "max": 1472,
-    "home": 1129,
+    "min": 1056,
+    "max": 1568,
+    "home": 1229,
     "name": "Head Tilt",
     "speed": 50,
     "accel": 5,
@@ -11,15 +11,16 @@
     "deadband": 4
   },
   "m1_ch1": {
-    "min": 800,
-    "max": 2200,
-    "home": 1570,
+    "min": 576,
+    "max": 2496,
+    "home": 1536,
     "name": "Head Pan",
-    "speed": 35,
+    "speed": 50,
     "accel": 5,
     "max_velocity": 500,
     "max_acceleration": 1500,
-    "deadband": 4
+    "deadband": 4,
+    "invert": true
   },
   "m1_ch2": {
     "min": 1200,
@@ -172,7 +173,7 @@
   "m2_ch0": {
     "min": 800,
     "max": 2000,
-    "home": 1400,
+    "home": 2000,
     "name": "L Arm Raise",
     "max_velocity": 1000,
     "max_acceleration": 3000,
@@ -181,7 +182,7 @@
   "m2_ch1": {
     "min": 800,
     "max": 2000,
-    "home": 1400,
+    "home": 800,
     "name": "R Arm Raise",
     "max_velocity": 1000,
     "max_acceleration": 3000,

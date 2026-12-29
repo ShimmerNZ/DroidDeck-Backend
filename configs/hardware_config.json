@@ -20,7 +20,7 @@
       "motor_enable_pin": 13,
       "limit_switch_pin": 26,
       "emergency_stop_pin": 25,
-      "failsafe_indicator_pin": 23
+      "failsafe_indicator_pin": 24
     },
     "timing": {
       "telemetry_interval": 1,
@@ -47,12 +47,12 @@
         "position_m": [
           0.0,
           0.175,
-          0.1797
+          0.2373
         ],
         "rotation_deg": [
-          94.738,
-          24.491,
-          -178.22
+          101.827,
+          21.03,
+          -175.473
         ]
       },
       "body_box_m": {
@@ -71,7 +71,7 @@
         "enabled": true
       },
       "brake": {
-        "half_width_m": 0.1,
+        "half_width_m": 0.225,
         "margin_m": 0.0
       },
       "voxel_m": 0.02,
@@ -83,12 +83,12 @@
     "logging": {
       "debug_level": "INFO",
       "module_debug": {
-        "camera": "INFO",
-        "servo": "INFO",
-        "controller": "INFO",
-        "scenes": "INFO",
-        "attention": "INFO",
-        "network": "INFO"
+        "camera": "ERROR",
+        "servo": "ERROR",
+        "controller": "ERROR",
+        "scenes": "ERROR",
+        "attention": "ERROR",
+        "network": "ERROR"
       }
     }
   }

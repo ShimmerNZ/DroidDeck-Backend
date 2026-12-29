@@ -80,7 +80,7 @@
     {
       "behavior": "direct_servo",
       "target": "m1_ch1",
-      "center_offset": 70,
+      "center_offset": 36,
       "expo": 0.6
     }
   ],
@@ -89,7 +89,7 @@
       "behavior": "direct_servo",
       "target": "m1_ch0",
       "invert": false,
-      "center_offset": -371,
+      "center_offset": -271,
       "expo": 0.6
     }
   ],
