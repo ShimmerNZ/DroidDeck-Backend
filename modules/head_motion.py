@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-WALL-E Head Lag
+WALL-E Head Motion
 
-Uses the body turn rate from the lidar's built-in IMU so the head keeps
+HeadFollower estimates where the head servos really are, for screens that show
+the head's direction.
+
+HeadLag uses the body turn rate from the lidar's built-in IMU so the head keeps
 pointing the way it was looking when the body turns, then catches up after a
 short pause. When the attention controller has someone in focus, the turn is
 fed into its look direction instead, so the gaze stays on that person while
@@ -15,7 +18,7 @@ the same way the attention gaze and joystick layers work.
 
 import logging
 import math
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Iterable, Optional
 
 from modules.motion_system import BlendMode, LayerState, MotionLayer
 from modules.task_utils import spawn
@@ -24,6 +27,61 @@ logger = logging.getLogger(__name__)
 
 # Full head pan travel each side of centre, in degrees
 HEAD_PAN_RANGE_DEG = 90.0
+
+# Maestro speed units are 0.25 us per 10 ms, acceleration units 0.25 us per 10 ms per 80 ms
+MAESTRO_SPEED_US_PER_S = 25.0
+MAESTRO_ACCEL_US_PER_S2 = 312.5
+
+
+class HeadFollower:
+    """
+    Tracks where servos are on their way to the commanded position.
+
+    The mixer output is the target. The Maestro moves the servo there at the
+    speed and acceleration from servo_config.json, so the same ramp is run here
+    on every mixer tick. A speed or acceleration of 0, or none set, is no limit.
+    """
+
+    def __init__(self, mixer: Any, channels: Iterable[str]):
+        self._mixer = mixer
+        self._position = {channel: mixer.constraints.get_home_position(channel) for channel in channels}
+        self._velocity = {channel: 0.0 for channel in self._position}
+        mixer.add_tick_callback(self.step)
+
+    def position(self, channel: str) -> float:
+        """Estimated servo position in us"""
+        return self._position[channel]
+
+    def step(self, dt: float):
+        """One mixer tick: move each servo towards its commanded position."""
+        dt = min(dt, 0.1)
+        if dt <= 0.0:
+            return
+        for channel in self._position:
+            state = self._mixer.constraints.states.get(channel)
+            if state is None:
+                continue
+            cfg = self._mixer.dispatcher.servo_config.get(channel, {})
+            self._advance(channel, state.last_output,
+                          float(cfg.get("speed") or 0) * MAESTRO_SPEED_US_PER_S,
+                          float(cfg.get("accel") or 0) * MAESTRO_ACCEL_US_PER_S2, dt)
+
+    def _advance(self, channel: str, target: float, max_speed: float, accel: float, dt: float):
+        gap = target - self._position[channel]
+        speed = abs(gap) / dt
+        if max_speed > 0.0:
+            speed = min(speed, max_speed)
+        if accel > 0.0:
+            # Slow enough to stop at the target, allowing for the distance covered in this tick
+            half_step = accel * dt / 2.0
+            speed = min(speed, math.sqrt(half_step * half_step + 2.0 * accel * abs(gap)) - half_step)
+        wanted = math.copysign(speed, gap)
+        velocity = self._velocity[channel]
+        if accel > 0.0:
+            change = accel * dt
+            wanted = max(velocity - change, min(velocity + change, wanted))
+        self._velocity[channel] = wanted
+        self._position[channel] += wanted * dt
 
 
 class HeadLag:

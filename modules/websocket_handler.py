@@ -18,7 +18,7 @@ from modules.config_store import ConfigStore
 from modules.log_levels import LOG_GROUPS, apply_log_levels
 from modules.pi_status import PiStatusMonitor
 from modules.file_utils import save_json_atomic, load_json_safe
-from modules.head_motion import HeadLag, HEAD_PAN_RANGE_DEG
+from modules.head_motion import HeadFollower, HeadLag, HEAD_PAN_RANGE_DEG
 from modules.battery_profile import build_profile, chemistry_table, normalise_config, public_profile
 from modules.task_utils import spawn
 
@@ -26,6 +26,9 @@ logger = logging.getLogger(__name__)
 
 # A track counts as stopped while its output is within this fraction of its range from home
 TRACK_STILL_FRACTION = 0.05
+
+HEAD_PAN_CHANNEL = "m1_ch1"
+HEAD_TILT_CHANNEL = "m1_ch0"
 
 class WebSocketMessageHandler:
     """
@@ -70,6 +73,7 @@ class WebSocketMessageHandler:
 
         self._motion_mixer = motion_mixer
         self.head_lag = None
+        self.head_follower = None
         lidar = getattr(backend_ref, "lidar", None)
         if lidar is not None:
             lidar.pose_source = self._head_pose
@@ -79,6 +83,7 @@ class WebSocketMessageHandler:
             lidar.bump_callbacks.append(self._on_lidar_bump)
             lidar.brake_callbacks.append(self._on_lidar_brake)
             if motion_mixer is not None:
+                self.head_follower = HeadFollower(motion_mixer, (HEAD_PAN_CHANNEL, HEAD_TILT_CHANNEL))
                 self.head_lag = HeadLag(motion_mixer, lidar, lidar.config["head_lag"],
                                         holding_gaze=self.attention.holding_gaze,
                                         shift_gaze=self.attention.shift_gaze)
@@ -1849,18 +1854,15 @@ class WebSocketMessageHandler:
         return status
 
     def _head_pose(self):
-        """Commanded head pan in degrees (right positive) and tilt (-1..1), from the mixer output."""
+        """Head pan in degrees (right positive) and tilt (-1..1, down positive) as the servos move,
+        including the speed and acceleration they are set to."""
         mixer = self._motion_mixer
-        if mixer is None:
+        if mixer is None or self.head_follower is None:
             return None
         values = []
-        for channel in ("m1_ch1", "m1_ch0"):
-            state = mixer.constraints.states.get(channel)
+        for channel in (HEAD_PAN_CHANNEL, HEAD_TILT_CHANNEL):
             c = mixer.constraints.get_constraints(channel)
-            if state is None:
-                values.append(0.0)
-                continue
-            pulse = state.last_output
+            pulse = self.head_follower.position(channel)
             if pulse >= c.home_position:
                 span = c.max_position - c.home_position
             else:
