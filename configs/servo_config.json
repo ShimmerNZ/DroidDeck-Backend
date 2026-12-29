@@ -19,8 +19,7 @@
     "accel": 5,
     "max_velocity": 500,
     "max_acceleration": 1500,
-    "deadband": 4,
-    "invert": true
+    "deadband": 4
   },
   "m1_ch2": {
     "min": 1200,
