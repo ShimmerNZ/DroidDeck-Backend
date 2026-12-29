@@ -590,7 +590,9 @@ class HardwareService:
 
             # Trigger channel detection if not already done or if channel count is 0
             if maestro.channel_count == 0:
-                detected_count = maestro.detect_channel_count_advanced()
+                # Waits on serial replies, so it runs off the event loop
+                detected_count = await asyncio.get_running_loop().run_in_executor(
+                    None, maestro.detect_channel_count_advanced)
                 if detected_count > 0:
                     maestro.channel_count = detected_count
                     logger.info(f"Updated Maestro {maestro_num} channel count to {detected_count}")

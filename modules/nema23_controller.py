@@ -778,11 +778,6 @@ class NEMA23Controller:
 
     async def move_to_position_cm(self, target_cm: float, speed_override: Optional[int] = None) -> bool:
         """Move to specified position in centimeters with smooth acceleration"""
-        if not self.home_position_found:
-            self.current_position_steps = 0
-            self.home_position_found = True
-            self.set_state(MotorState.READY)
-
         target_steps = self.cm_to_steps(target_cm)
         return await self.move_to_position_steps(target_steps, speed_override)
 

@@ -152,6 +152,19 @@ configure_pi_interfaces() {
     grep -q "dtparam=i2c_arm=on" "$CONFIG_FILE" || echo "dtparam=i2c_arm=on" | sudo tee -a "$CONFIG_FILE" > /dev/null
     grep -q "dtparam=spi=on"     "$CONFIG_FILE" || echo "dtparam=spi=on"     | sudo tee -a "$CONFIG_FILE" > /dev/null
     grep -q "enable_uart=1"      "$CONFIG_FILE" || echo "enable_uart=1"      | sudo tee -a "$CONFIG_FILE" > /dev/null
+
+    # The Pi 5 header GPIO can be numbered gpiochip15 depending on the kernel.
+    # gpiozero and the stepper code open chip 0 or 4, so both names link to it.
+    # The rule does nothing on a Pi 4 or when the kernel already uses gpiochip0.
+    GPIO_RULE_FILE="/etc/udev/rules.d/99-rp1-gpiochip.rules"
+    if [ ! -f "$GPIO_RULE_FILE" ]; then
+        print_status "Creating udev rule for the Pi 5 GPIO chip..."
+        sudo tee "$GPIO_RULE_FILE" > /dev/null << 'EOF'
+SUBSYSTEM=="gpio", KERNEL=="gpiochip*", KERNEL!="gpiochip0", DRIVERS=="pinctrl-rp1", SYMLINK+="gpiochip0 gpiochip4"
+EOF
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --subsystem-match=gpio
+    fi
     print_success "Hardware interfaces enabled"
 }
 
