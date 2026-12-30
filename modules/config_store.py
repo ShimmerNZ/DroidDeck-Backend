@@ -4,8 +4,8 @@
 Consolidated configuration store for the DroidDeck backend.
 
 One place for every config read and write:
-  - Configs are loaded from disk once and cached; readers get the in-memory
-    copy instead of re-parsing JSON per request.
+  - Configs are cached; readers get the in-memory copy, and the file is only
+    re-parsed when its modification time shows something else has written it.
   - Saves are atomic (tmp + fsync + os.replace) and update the cache, so
     disk and memory can never disagree after a save.
   - File I/O runs in the default executor, keeping the asyncio event loop
@@ -34,23 +34,36 @@ class ConfigStore:
     def __init__(self, base_dir: str = "configs"):
         self.base_dir = Path(base_dir)
         self._cache: Dict[str, Any] = {}
+        self._mtimes: Dict[str, Optional[int]] = {}
         self._lock = threading.Lock()
         self._reload_callbacks: Dict[str, List[Callable]] = {}
 
     def _path(self, name: str) -> Path:
         return self.base_dir / f"{name}.json"
 
+    def _mtime(self, name: str) -> Optional[int]:
+        try:
+            return self._path(name).stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def _is_current(self, name: str) -> bool:
+        """True if the cached copy still matches the file on disk"""
+        return name in self._cache and self._mtimes.get(name) == self._mtime(name)
+
     # ---- Synchronous access (startup / non-async callers) ----
 
     def load(self, name: str, default: Optional[Any] = None) -> Any:
         """Return the cached config, reading from disk on first access."""
         with self._lock:
-            if name in self._cache:
+            if self._is_current(name):
                 return self._cache[name]
 
+        mtime = self._mtime(name)
         data = load_json_safe(self._path(name), default)
         with self._lock:
             self._cache[name] = data
+            self._mtimes[name] = mtime
         return data
 
     def exists(self, name: str) -> bool:
@@ -65,13 +78,15 @@ class ConfigStore:
     async def aload(self, name: str, default: Optional[Any] = None) -> Any:
         """Async load - disk read (when needed) runs in the executor."""
         with self._lock:
-            if name in self._cache:
+            if self._is_current(name):
                 return self._cache[name]
 
         loop = asyncio.get_running_loop()
+        mtime = self._mtime(name)
         data = await loop.run_in_executor(None, load_json_safe, self._path(name), default)
         with self._lock:
             self._cache[name] = data
+            self._mtimes[name] = mtime
         return data
 
     async def asave(self, name: str, data: Any) -> bool:
@@ -87,6 +102,8 @@ class ConfigStore:
         if not ok:
             logger.error(f"Config save failed: {name}")
             return False
+        with self._lock:
+            self._mtimes[name] = self._mtime(name)
 
         await self._fire_callbacks(name, data)
         return True

@@ -94,13 +94,15 @@ class HeadLag:
     def __init__(self, mixer: Any, lidar: Any, config: Dict[str, Any],
                  holding_gaze: Optional[Callable[[], bool]] = None,
                  shift_gaze: Optional[Callable[[float], None]] = None,
-                 pan_channel: str = "m1_ch1"):
+                 pan_channel: str = "m1_ch1",
+                 is_inverted: Optional[Callable[[str], bool]] = None):
         self._mixer = mixer
         self._lidar = lidar
         self.config = config
         self._holding_gaze = holding_gaze
         self._shift_gaze = shift_gaze
         self._pan_channel = pan_channel
+        self._is_inverted = is_inverted
         self.offset_deg = 0.0
         self._offset_vel = 0.0
         self._since_turn = 0.0
@@ -169,6 +171,8 @@ class HeadLag:
         self._written = self.offset_deg
         c = self._mixer.constraints.get_constraints(self._pan_channel)
         normalized = max(-1.0, min(1.0, self.offset_deg / HEAD_PAN_RANGE_DEG))
+        if self._is_inverted is not None and self._is_inverted(self._pan_channel):
+            normalized = -normalized
         if normalized >= 0:
             pulse = c.home_position + normalized * (c.max_position - c.home_position)
         else:

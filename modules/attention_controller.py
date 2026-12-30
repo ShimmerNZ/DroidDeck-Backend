@@ -474,7 +474,8 @@ class MotionMixerGazeOutput(GazeOutput, _HeadOnlyGaze):
 
     def __init__(self, mixer: Any, emit: Callable[[str], None],
                  config: Optional[AttentionConfig] = None,
-                 pan_channel: str = "m1_ch1", tilt_channel: str = "m1_ch0"):
+                 pan_channel: str = "m1_ch1", tilt_channel: str = "m1_ch0",
+                 is_inverted: Optional[Callable[[str], bool]] = None):
         if BlendMode is None:
             raise RuntimeError("motion_system is not importable - cannot drive real servos")
         _HeadOnlyGaze.__init__(self, config or AttentionConfig())
@@ -482,6 +483,7 @@ class MotionMixerGazeOutput(GazeOutput, _HeadOnlyGaze):
         self._emit = emit
         self._pan_channel = pan_channel
         self._tilt_channel = tilt_channel
+        self._is_inverted = is_inverted
 
         self._layer = MotionLayer(
             name=self.LAYER_NAME,
@@ -665,11 +667,14 @@ class MotionMixerGazeOutput(GazeOutput, _HeadOnlyGaze):
     def _pulse_for(self, channel_id: str, normalized: float) -> float:
         """Map -1..+1 to this channel's configured microsecond range,
         scaled asymmetrically around home since home is not always in the
-        middle of the range (e.g. Head Tilt). Always lands within min/max
+        middle of the range (e.g. Head Tilt). A servo inverted on the
+        Controller screen runs the other way. Always lands within min/max
         at normalized's own -1/+1 endpoints; the mixer's constraint
         pipeline clamps again regardless, as a second, independent check."""
         c = self._mixer.constraints.get_constraints(channel_id)
         normalized = max(-1.0, min(1.0, normalized))
+        if self._is_inverted is not None and self._is_inverted(channel_id):
+            normalized = -normalized
         if normalized >= 0:
             return c.home_position + normalized * (c.max_position - c.home_position)
         return c.home_position + normalized * (c.home_position - c.min_position)

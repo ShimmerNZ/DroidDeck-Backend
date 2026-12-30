@@ -1299,12 +1299,31 @@ class ControllerInputProcessor:
             return {}
 
     def get_center_offset_for_servo(self, servo_channel: str) -> int:
-        """Get the center offset for a servo based on its home position"""
+        """Get the center offset for a servo from its home in servo_config.json, falling back
+        to the center_offset saved with the controller mapping"""
+        home = self.servo_config.get(servo_channel, {}).get('home')
+        if home is not None:
+            return int(home) - 1500
         if servo_channel in self.servo_home_positions:
             home = self.servo_home_positions[servo_channel]
             offset = home - 1500
             return offset
         return 0  # Default: no offset
+
+    def is_servo_inverted(self, servo_channel: str) -> bool:
+        """Whether the Controller screen's invert switch is on for the stick axis driving this servo.
+        Off means right/down moves the servo towards its max, on means towards its min."""
+        for configs in self.controller_mappings.values():
+            for config in configs if isinstance(configs, list) else [configs]:
+                behavior = config.get('behavior')
+                if behavior == 'direct_servo' and config.get('target') == servo_channel:
+                    return bool(config.get('invert', False))
+                if behavior == 'joystick_pair':
+                    if config.get('x_servo') == servo_channel:
+                        return bool(config.get('invert_x', False))
+                    if config.get('y_servo') == servo_channel:
+                        return bool(config.get('invert_y', False))
+        return False
 
     def _init_joystick_layer(self):
         """Sync with the joystick layer already created by MotionMixer"""
@@ -1323,6 +1342,7 @@ class ControllerInputProcessor:
         try:
             old_count = len(self.servo_home_positions)
             self.servo_home_positions = self._load_servo_home_positions()
+            self.servo_config = self._load_servo_config()
             new_count = len(self.servo_home_positions)
 
             logger.info(f"Reloaded servo home positions: {old_count} -> {new_count}")

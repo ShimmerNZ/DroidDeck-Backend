@@ -65,7 +65,8 @@ class WebSocketMessageHandler:
         motion_mixer = getattr(scene_engine, "motion_mixer", None)
         if motion_mixer is not None:
             self.attention.output = AttentionMotionMixerGazeOutput(
-                motion_mixer, self.attention._event, self.attention.config)
+                motion_mixer, self.attention._event, self.attention.config,
+                is_inverted=self._servo_inverted)
             self.attention.config.dry_run = False
             logger.info("[ATTN] wired to motion mixer - head tracking and reactions are live")
         else:
@@ -86,7 +87,8 @@ class WebSocketMessageHandler:
                 self.head_follower = HeadFollower(motion_mixer, (HEAD_PAN_CHANNEL, HEAD_TILT_CHANNEL))
                 self.head_lag = HeadLag(motion_mixer, lidar, lidar.config["head_lag"],
                                         holding_gaze=self.attention.holding_gaze,
-                                        shift_gaze=self.attention.shift_gaze)
+                                        shift_gaze=self.attention.shift_gaze,
+                                        is_inverted=self._servo_inverted)
         # Message type routing table
         self.handlers = {
             # Servo control
@@ -1853,6 +1855,11 @@ class WebSocketMessageHandler:
             status["head_lag"] = self.head_lag.status()
         return status
 
+    def _servo_inverted(self, channel: str) -> bool:
+        """Servo direction from the invert switch on the Controller screen"""
+        processor = self.controller_input_processor
+        return bool(processor is not None and processor.is_servo_inverted(channel))
+
     def _head_pose(self):
         """Head pan in degrees (right positive) and tilt (-1..1, down positive) as the servos move,
         including the speed and acceleration they are set to."""
@@ -1867,7 +1874,8 @@ class WebSocketMessageHandler:
                 span = c.max_position - c.home_position
             else:
                 span = c.home_position - c.min_position
-            values.append(max(-1.0, min(1.0, (pulse - c.home_position) / span)) if span > 0 else 0.0)
+            value = max(-1.0, min(1.0, (pulse - c.home_position) / span)) if span > 0 else 0.0
+            values.append(-value if self._servo_inverted(channel) else value)
         return values[0] * HEAD_PAN_RANGE_DEG, values[1]
 
     def _tracks_driving(self) -> Optional[bool]:

@@ -51,15 +51,27 @@ class ConfigFileWatcher(FileSystemEventHandler):
             
             if current_time - last_mod > 1.0:  # 1 second debounce
                 self.last_modified[str(file_path)] = current_time
-                
-                logger.info(f"📁 Config file changed: {file_path.name}")
-                
-                # Schedule reload in main thread
-                threading.Thread(
-                    target=self.config_manager.handle_file_change,
-                    args=(str(file_path),),
-                    daemon=True
-                ).start()
+                self._start_reload(file_path)
+    
+    def on_moved(self, event):
+        """Handle atomic saves, which write a .tmp file and rename it over the config"""
+        if event.is_directory:
+            return
+        
+        file_path = Path(event.dest_path)
+        
+        # Each save is a single rename of a complete file, so no debounce is needed
+        if file_path.suffix.lower() == '.json' and 'configs' in str(file_path):
+            self._start_reload(file_path)
+    
+    def _start_reload(self, file_path: Path):
+        """Back up and reload a changed config in a background thread"""
+        logger.info(f"📁 Config file changed: {file_path.name}")
+        threading.Thread(
+            target=self.config_manager.handle_file_change,
+            args=(str(file_path),),
+            daemon=True
+        ).start()
 
 class ConfigurationManager:
     """
@@ -352,14 +364,18 @@ class ConfigurationManager:
             newest = sorted(self.backup_directory.glob(f"{stem}_*.json"))
             if newest:
                 try:
-                    if newest[-1].read_text() == content:
+                    if json.loads(newest[-1].read_text()) == self.configs[config_name]:
                         return True
-                except OSError:
+                except (OSError, ValueError):
                     pass
 
             timestamp = time.strftime("%Y%m%d_%H%M%S")
             backup_filename = f"{stem}_{timestamp}.json"
             backup_path = self.backup_directory / backup_filename
+
+            # For several saves in the same second, keep the earliest version
+            if backup_path.exists():
+                return True
 
             with open(backup_path, 'w') as f:
                 f.write(content)
