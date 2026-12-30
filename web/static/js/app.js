@@ -220,6 +220,8 @@ function updateCrowdChip(mode) {
 
 let scenes = [];
 let catIdx = 0, sel = 0, playing = null, playStart = 0, playDuration = 0, raf = 0;
+const SCENE_RETRIGGER_MS = 600;
+let lastTrigger = -SCENE_RETRIGGER_MS;
 
 function categories() {
   const present = new Set();
@@ -261,7 +263,22 @@ function renderHome() {
   const el = $("homeList").querySelector(".sel");
   if (el) el.scrollIntoView({ block: "nearest" });
 }
-function playScene(scene) { if (scene && send("scene", { scene_name: scene.label })) showPlaying(scene.label, scene.duration); }
+function playScene(scene) {
+  if (!scene || !send("scene", { scene_name: scene.label })) return false;
+  showPlaying(scene.label, scene.duration);
+  return true;
+}
+// Play the selected scene and move the selection to the next one, looping at the
+// end of the category, as the Steam Deck does. The backend ignores a scene sent
+// within 0.5s of the last, so presses inside that window are dropped here too.
+function playSelected() {
+  const now = performance.now();
+  if (now - lastTrigger < SCENE_RETRIGGER_MS) return;
+  const list = inCat();
+  if (!playScene(list[sel])) return;
+  lastTrigger = now;
+  if (list.length > 1) { sel = (sel + 1) % list.length; renderHome(); }
+}
 function showPlaying(name, duration) {
   const scene = scenes.find((s) => s.label === name);
   playing = name;
@@ -317,7 +334,7 @@ function nav(action) {
     sel = clamp(sel + (action === "up" ? -1 : 1), 0, Math.max(0, count - 1));
     renderHome();
   } else if (action === "select") {
-    playScene(inCat()[sel]);
+    playSelected();
   } else if (action === "exit" && playing) {
     send("scene_stop");
   }
