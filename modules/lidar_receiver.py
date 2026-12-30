@@ -638,12 +638,12 @@ class LidarReceiver:
 
     def level_floor(self) -> Dict[str, Any]:
         """Work out the mount tilt and height from the floor in front of the robot.
-        Returns the corrected mount, or an error, without applying or saving it."""
+        Returns the corrected mount, or an error, without applying or saving it.
+        The floor is checked against gravity, both seen by the sensor, so a lidar that has moved
+        since it was last calibrated can still be levelled."""
         lv = self.config["level"]
         if not self._recent:
             return {"ok": False, "error": "No lidar data yet"}
-        if self.imu_fresh() and self._gravity is not None and self.tilt_deg > lv["max_body_tilt_deg"]:
-            return {"ok": False, "error": f"WALL-E is tilted {self.tilt_deg:.1f} deg; level on flat floor"}
         sensor_pts = np.concatenate(list(self._recent)).astype(np.float64)
         rot = self._rot.astype(np.float64)
         pos = self._pos.astype(np.float64)
@@ -653,6 +653,11 @@ class LidarReceiver:
             return {"ok": False, "error": "Not enough clear floor in front of WALL-E"}
         if fit["rms"] > lv["max_rms_m"]:
             return {"ok": False, "error": f"Floor isn't flat enough (spread {fit['rms'] * 100:.1f} cm)"}
+        if self.imu_fresh() and self._gravity is not None:
+            up = self._gravity / max(1e-6, float(np.linalg.norm(self._gravity)))
+            slope = math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(fit["normal"], up))))))
+            if slope > lv["max_body_tilt_deg"]:
+                return {"ok": False, "error": f"The floor slopes {slope:.1f} deg; use a level floor"}
         correction = _align(fit["normal"], np.array([0.0, 0.0, 1.0]))
         angle = math.degrees(math.acos(max(-1.0, min(1.0, float(fit["normal"][2])))))
         if angle > lv["max_correction_deg"]:
