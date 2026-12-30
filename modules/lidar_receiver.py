@@ -73,6 +73,7 @@ SPEED_SHIFT = 8         # bits 8-15 of the flags hold the forward speed in cm/s 
 DRIVE_INPUT_MAX_AGE_S = 0.5
 BRAKE_GAP_CLEAR = 0xFFFF
 RECENT_BATCHES = 10
+FLOOR_SEARCH_DEG = 12.0
 RECEIVE_BUFFER_BYTES = 4 * 1024 * 1024
 
 DEFAULT_CONFIG: Dict[str, Any] = {
@@ -133,7 +134,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     },
     "level": {
         "min_floor_points": 400,
-        "max_correction_deg": 10.0,
+        "max_correction_deg": 20.0,
         "max_rms_m": 0.03,
         "max_body_tilt_deg": 3.0,
     },
@@ -256,29 +257,48 @@ def _align(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return np.eye(3) + vx + vx @ vx / (1.0 + c)
 
 
-def fit_floor(points: np.ndarray, min_points: int) -> Optional[Dict[str, Any]]:
-    """Fit z = a*x + b*y + c to floor returns in front of the robot, rejecting outliers.
-    Returns the plane normal (pointing up), height at the origin, RMS residual and inlier count."""
+def fit_floor(points: np.ndarray, up: np.ndarray, sensor_z: float, min_points: int) -> Optional[Dict[str, Any]]:
+    """Find the floor in front of the robot: the flattest large surface below the sensor, facing within
+    FLOOR_SEARCH_DEG of up. Trying many small planes and keeping the one that holds the most points leaves
+    out walls, furniture and the robot's own shell, even when the saved mount angle is well out.
+    Returns the plane normal (pointing up), a point on it, RMS residual and inlier count."""
     if points is None or len(points) == 0:
         return None
     d = np.hypot(points[:, 0], points[:, 1])
-    sel = points[(np.abs(points[:, 2]) < 0.35) & (d > 0.6) & (d < 4.0) & (points[:, 1] > 0.0)]
-    for tolerance in (0.10, 0.05, 0.03):
-        if len(sel) < min_points:
-            return None
-        a_mat = np.column_stack([sel[:, 0], sel[:, 1], np.ones(len(sel))])
-        coef, *_ = np.linalg.lstsq(a_mat, sel[:, 2], rcond=None)
-        resid = sel[:, 2] - a_mat @ coef
-        sel = sel[np.abs(resid) < tolerance]
+    sel = points[(d > 0.5) & (d < 3.0) & (points[:, 1] > 0.0) & (points[:, 2] < sensor_z + 0.5)]
     if len(sel) < min_points:
         return None
-    a_mat = np.column_stack([sel[:, 0], sel[:, 1], np.ones(len(sel))])
-    coef, *_ = np.linalg.lstsq(a_mat, sel[:, 2], rcond=None)
-    resid = sel[:, 2] - a_mat @ coef
-    normal = np.array([-coef[0], -coef[1], 1.0])
-    normal /= np.linalg.norm(normal)
-    return {"normal": normal, "height": float(coef[2]), "rms": float(np.sqrt(np.mean(resid ** 2))),
-            "points": int(len(sel))}
+    _, first = np.unique(np.floor(sel / 0.04).astype(np.int32), axis=0, return_index=True)
+    spots = sel[first]
+    if len(spots) < 50:
+        return None
+    rng = np.random.default_rng(0)
+    sample = spots if len(spots) <= 3000 else spots[rng.choice(len(spots), 3000, replace=False)]
+    corners = sample[rng.integers(0, len(sample), size=(600, 3))]
+    normals = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    size = np.linalg.norm(normals, axis=1)
+    keep = size > 0.02
+    normals, origins = normals[keep] / size[keep, None], corners[keep, 0]
+    normals *= np.where(normals @ up < 0, -1.0, 1.0)[:, None]
+    facing = normals @ up > math.cos(math.radians(FLOOR_SEARCH_DEG))
+    normals, origins = normals[facing], origins[facing]
+    if len(normals) == 0:
+        return None
+    held = [np.count_nonzero(np.abs((sample - o) @ n) < 0.02) for n, o in zip(normals, origins)]
+    best = int(np.argmax(held))
+    normal, centre = normals[best], origins[best]
+    for tolerance in (0.04, 0.03, 0.03, 0.03):
+        on = spots[np.abs((spots - centre) @ normal) < tolerance]
+        if len(on) < 50:
+            return None
+        centre = on.mean(axis=0)
+        normal = np.linalg.svd(on - centre, full_matrices=False)[2][2]
+        normal = normal if normal @ up >= 0 else -normal
+    resid = (sel - centre) @ normal
+    resid = resid[np.abs(resid) < 0.05]
+    if len(resid) < min_points:
+        return None
+    return {"normal": normal, "centre": centre, "rms": float(np.sqrt(np.mean(resid ** 2))), "points": int(len(resid))}
 
 
 class _LidarProtocol(asyncio.DatagramProtocol):
@@ -648,24 +668,26 @@ class LidarReceiver:
         rot = self._rot.astype(np.float64)
         pos = self._pos.astype(np.float64)
         robot_pts = sensor_pts @ rot.T + pos
-        fit = fit_floor(robot_pts, int(lv["min_floor_points"]))
+        up = np.array([0.0, 0.0, 1.0])
+        gravity = self._gravity if self.imu_fresh() else None
+        if gravity is not None:
+            up = gravity / max(1e-6, float(np.linalg.norm(gravity)))
+        fit = fit_floor(robot_pts, up, float(pos[2]), int(lv["min_floor_points"]))
         if fit is None:
             return {"ok": False, "error": "Not enough clear floor in front of WALL-E"}
         if fit["rms"] > lv["max_rms_m"]:
             return {"ok": False, "error": f"Floor isn't flat enough (spread {fit['rms'] * 100:.1f} cm)"}
-        if self.imu_fresh() and self._gravity is not None:
-            up = self._gravity / max(1e-6, float(np.linalg.norm(self._gravity)))
+        if gravity is not None:
             slope = math.degrees(math.acos(max(-1.0, min(1.0, float(np.dot(fit["normal"], up))))))
             if slope > lv["max_body_tilt_deg"]:
-                return {"ok": False, "error": f"The floor slopes {slope:.1f} deg; use a level floor"}
+                return {"ok": False, "error": f"Floor and gravity differ by {slope:.1f} deg"}
         correction = _align(fit["normal"], np.array([0.0, 0.0, 1.0]))
         angle = math.degrees(math.acos(max(-1.0, min(1.0, float(fit["normal"][2])))))
         if angle > lv["max_correction_deg"]:
             return {"ok": False, "error": f"Correction of {angle:.1f} deg is too large; check the mount"}
         new_rot = correction @ rot
-        moved = correction @ pos
-        floor_z = float(np.median((robot_pts @ correction.T)[:, 2][np.abs(robot_pts[:, 2] - fit["height"]) < 0.05]))
-        new_pos = [float(pos[0]), float(pos[1]), float(moved[2] - floor_z)]
+        height = float((pos - fit["centre"]) @ fit["normal"])
+        new_pos = [float(pos[0]), float(pos[1]), height]
         roll, pitch, yaw = rotation_to_euler(new_rot)
         return {"ok": True, "position_m": [round(v, 4) for v in new_pos],
                 "rotation_deg": [round(roll, 3), round(pitch, 3), round(yaw, 3)],
