@@ -13,7 +13,7 @@
   "m1_ch1": {
     "min": 576,
     "max": 2496,
-    "home": 1536,
+    "home": 1470,
     "name": "Head Pan",
     "speed": 50,
     "accel": 5,

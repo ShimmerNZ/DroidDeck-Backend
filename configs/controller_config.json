@@ -80,7 +80,7 @@
     {
       "behavior": "direct_servo",
       "target": "m1_ch1",
-      "center_offset": -60,
+      "center_offset": -30,
       "expo": 0.6,
       "invert": true
     }
